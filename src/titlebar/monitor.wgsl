@@ -88,32 +88,47 @@ fn picker_rows(below: vec4<f32>, point: vec2<f32>, size: vec2<f32>, dpi: f32) ->
 }
 
 fn picker_box(below: vec4<f32>, center: vec2<f32>, size: vec2<f32>, dpi: f32) -> vec4<f32> {
-    let screen = p.monitor_crt.panel;
+    let layers = p.monitor_crt;
+    let screen = layers.panel;
     if screen.z <= 0.0 { return below; }
-    let pt = center / screen.xy + size * 0.5;
+    let mapped = tube_map_pt(center, size, layers);
+    if mapped.z <= 0.5 { return below; }
+    let pt = mapped.xy;
+    let clip_a = tube_clip_mask(pt, size, dpi, layers);
+    if clip_a <= 0.0 { return below; }
+    let content_fade = layers.dot.w;
     let d = rounded_distance(pt, size, 18.0);
     let a = tube_edge(pt, size, 18.0, screen.xy, dpi);
     var panel = over(vec4(0.0), vec3(0.0), 0.6 *
         gaussian_cdf(-rounded_distance(pt - vec2(0.0, 24.0), size, 18.0) / 40.0));
-    if a <= 0.0 { return tube_over(below, panel * screen.z); }
-    // Flatten content into its opaque box before applying the CRT layer opacity.
-    var box = vec4(CHROME_FILL, 1.0);
-    box = over(box, vec3(157.0, 78.0, 221.0) / 255.0, 1.0 - coverage(d + 1.0, dpi));
-    if screen.w > 0.0 {
-        let content_pt = pt + vec2(0.0, 6.0 * (1.0 - screen.w));
-        var ui = picker_rows(box, content_pt, size, dpi);
-        let close_pt = content_pt - vec2(size.x - 47.0, 11.0);
-        let close_d = rounded_distance(close_pt, vec2(36.0, 32.0), 8.0);
-        ui = over(ui, vec3(232.0, 17.0, 35.0) / 255.0, p.monitor_ui.x * coverage(close_d, dpi));
-        ui = over(ui, MODAL_FOCUS, p.monitor_ui.y * coverage(abs(close_d - 4.0) - 1.0, dpi));
-        ui = over(ui, mix(CONTROL_COLOR, vec3(1.0), p.monitor_ui.x),
-            centered_mask(CONTROL_SPRITES[2], close_pt - vec2(18.0, 16.0)));
-        let stroke = rounded_distance(content_pt - 1.0, size - 2.0, 14.0);
-        ui = over(ui, ramp(pt.x - p.title_phase.x, 0), coverage(abs(stroke) - 0.8, dpi));
-        box = mix(box, ui, screen.w);
+    if a > 0.0 {
+        // Flatten content into its opaque box before applying the CRT layer opacity.
+        var box = vec4(CHROME_FILL, 1.0);
+        if content_fade > 0.0 {
+            let content_pt = pt + vec2(0.0, 6.0 * (1.0 - content_fade));
+            var ui = picker_rows(box, content_pt, size, dpi);
+            let close_pt = content_pt - vec2(size.x - 47.0, 11.0);
+            let close_d = rounded_distance(close_pt, vec2(36.0, 32.0), 8.0);
+            ui = over(ui, vec3(232.0, 17.0, 35.0) / 255.0, p.monitor_ui.x * coverage(close_d, dpi));
+            ui = over(ui, MODAL_FOCUS, p.monitor_ui.y * coverage(abs(close_d - 4.0) - 1.0, dpi));
+            ui = over(ui, mix(CONTROL_COLOR, vec3(1.0), p.monitor_ui.x),
+                centered_mask(CONTROL_SPRITES[2], close_pt - vec2(18.0, 16.0)));
+            box = mix(box, ui, content_fade);
+        }
+        panel = over(panel, box.rgb, a);
     }
-    panel = over(panel, box.rgb, a);
-    return tube_over(below, panel * screen.z);
+    if content_fade > 0.0 && abs(d) <= 14.0 {
+        let q = abs(pt - size * 0.5) - (size * 0.5 - 18.0);
+        let corner = max(q, vec2(0.0));
+        var normal = select(vec2(0.0, 1.0), vec2(1.0, 0.0), q.x > q.y);
+        if all(q > vec2(0.0)) { normal = normalize(corner); }
+        let eff_dpi = dpi / length(normal / max(screen.xy, vec2(0.001)));
+        let angle = atan2((pt.y - size.y * 0.5) * (size.x / size.y), pt.x - size.x * 0.5) / 6.283185307;
+        let border_color = ramp(angle * 2400.0 - p.title_phase.x, 0);
+        let bordered = hairline(panel, d + 0.5, border_color, vec2(0.85, 1.9), 0.45, eff_dpi);
+        panel = mix(panel, bordered, content_fade);
+    }
+    return tube_over(below, theme_premul(panel) * (screen.z * clip_a));
 }
 
 fn draw_picker(xy: vec2<f32>, dpi: f32) -> vec4<f32> {
@@ -121,7 +136,7 @@ fn draw_picker(xy: vec2<f32>, dpi: f32) -> vec4<f32> {
     let center = xy - (p.monitor_rect.xy + size * 0.5);
     let shade = vec4(vec3(5.0, 3.0, 12.0) * (0.85 / 255.0), 0.85);
     let parent = p.monitor_view.z;
-    if any(abs(center) > size * 0.52 + vec2(125.0, 150.0)) { return shade * parent; }
+    if any(abs(center) > size * 0.78 + vec2(150.0, 160.0)) { return shade * parent; }
     let body = picker_box(shade, center, size, dpi) * parent;
     // The picker already applies the CRT panel transform and opacity in
     // `picker_box`.  Applying `tube_light` here adds the animated phosphor

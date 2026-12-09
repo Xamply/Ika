@@ -20,6 +20,24 @@ DOWNLOADS = Path(os.environ.get('USERPROFILE', str(Path.home()))) / 'Downloads/M
 CACHE = Path(os.environ.get('LOCALAPPDATA', tempfile.gettempdir())) / 'IkaNative/wallpapers'
 POSTERS = 'posters-hd'
 POSTER_SIZE = (464, 320)  # 2x the card's logical size.
+FAN_PREVIEWS = 'fan-previews-v3'
+FAN_SIZE = (1920, 1080)
+LOOPS = 'clips-hd-v1'
+CLIP_SIZE = (512, 352)
+CLIP_FPS = 60
+CLIP_FRAMES = CLIP_FPS * 10
+# Clips are raw H.264 (Annex B), decoded by the GPU in src/catalog_video.rs:
+# one IDR, then P-frames that reference only the previous frame (`ref=1`, no
+# B-frames). Frames come out in order, so each card needs three surfaces. About
+# 0.5 MB per clip: the viewer reads it once and never again while it plays.
+CLIP_EXT = '.h264'
+CLIP_X264 = f'keyint={CLIP_FRAMES}:min-keyint={CLIP_FRAMES}:scenecut=0:ref=1:bframes=0'
+# Earlier formats, still shown by src/catalog_clips.rs until replaced:
+# `.ikc` (Hap Q windows) and raw Hap Q `.hapq` from before it.
+LEGACY_EXTS = ('.ikc', '.hapq')
+CLIP_EXTRA_CACHE_BYTES = 6 * 1024 ** 3
+# Leave a GiB free even if an animated image needs a temporary RGB stream.
+CLIP_FREE_BYTES = 1024 ** 3 + CLIP_SIZE[0] * CLIP_SIZE[1] * 3 * CLIP_FRAMES
 MOTION = ('minecraft', 'anime', 'nature', 'cyberpunk', 'space', 'pixel-art',
           'fantasy', 'gaming', 'relaxing', 'sunset')
 STEAM = ('', 'minecraft', 'Anime', 'Landscape', 'Pixel art', 'Cyberpunk',
@@ -56,6 +74,56 @@ def publish(path, data):
 
 def clean(text):
     return ' '.join(unescape(str(text)).split())[:240]
+
+
+CJK_RE = re.compile(r'[\u3000-\u303f\u3040-\u30ff\u3400-\u9fff\uff00-\uffef]')
+CJK_STRIP_RE = re.compile(r'[\u3000-\u303f\u3040-\u30ff\u3400-\u9fff\uff00-\uffef]+[^A-Za-z]*')
+EMOJI_RE = re.compile(r'[\U0001F000-\U0001FAFF\u2190-\u21FF\u2300-\u23FF\u25A0-\u27BF\u2B00-\u2BFF\uFE0F\u200D]')
+PROMO_RE = re.compile(r'赞助|sponsor|bilibili|pixiv|个人主页|个人空间|三连|点击|微信|支付宝|donat|afdian|爱发电|patreon|quark', re.I)
+
+
+def clean_we_label(raw):
+    html = str(raw or '')
+    had_link = bool(re.search(r'<a\b', html, re.I))
+    had_img = bool(re.search(r'<img\b', html, re.I))
+    s = re.sub(r'<(script|style)\b[^>]*>.*?</\1>', ' ', html, flags=re.I | re.S)
+    s = re.sub(r'<img\b[^>]*>', ' ', s, flags=re.I)
+    s = re.sub(r'<br\s*/?>|<hr\s*/?>|</p>|</h\d>|</div>', '\n', s, flags=re.I)
+    s = unescape(re.sub(r'<[^>]+>', ' ', s))
+    lines = []
+    for line in s.split('\n'):
+        line = re.sub(r'https?://\S+', '', line)
+        line = EMOJI_RE.sub('', line)
+        line = ' '.join(line.split()).strip()
+        if line:
+            lines.append(line)
+    parts = []
+    for line in lines:
+        if CJK_RE.search(line) and re.search(r'[A-Za-z]{2}', line):
+            line = CJK_STRIP_RE.sub(' ', line).strip(' /:|-')
+            line = ' '.join(line.split())
+        if line:
+            parts.append(line)
+    out = []
+    for line in parts:
+        if out and CJK_RE.search(out[-1]) and not CJK_RE.search(line):
+            out[-1] = line
+        else:
+            out.append(line)
+    label = ' · '.join(out)[:240]
+    promo = bool(PROMO_RE.search(html)) and (had_link or had_img or not label)
+    return label, promo
+
+
+def clean_control_label(text, fallback_key=None):
+    label, promo = clean_we_label(text)
+    if promo:
+        return ''
+    if not label and fallback_key:
+        human = ' '.join(re.sub(r'[_-]+', ' ', str(fallback_key)).split()).strip()
+        if re.search(r'[A-Za-z0-9]{2,}', human):
+            return human[:240].title()
+    return label
 
 
 def unicode_title(name):
@@ -110,16 +178,20 @@ class Media:
         return self.kind == 'scene'
 
     @property
+    def uses_engine(self):
+        return self.kind in ('scene', 'web')
+
+    @property
     def playable(self):
-        return self.kind in ('scene', 'video', 'image')
+        return self.kind in ('scene', 'video', 'image', 'web')
 
     @property
     def animated(self):
-        return self.kind in ('video', 'scene') or self.path.suffix.lower() == '.gif'
+        return self.kind in ('video', 'scene', 'web') or self.path.suffix.lower() in ('.gif', '.webp', '.png', '.apng')
 
     @property
     def title(self):
-        label = 'Wallpaper Engine' if self.scene else ('Imagen' if self.kind == 'image' else self.path.suffix[1:].upper())
+        label = 'Wallpaper Engine' if self.uses_engine else ('Imagen' if self.kind == 'image' else self.path.suffix[1:].upper())
         return f'{label} | {self.name}'
 
     @property
@@ -136,7 +208,24 @@ class Media:
                 return poster_key(self.name, *parts)
             except OSError:
                 pass
+        if self.uses_engine:
+            return poster_key(self.name, self.id, self.modified_ns)
         return poster_key(self.name) if unicode_title(self.name) else ''
+
+    @property
+    def modified_ns(self):
+        media = self.package or (self.path / 'project.json' if self.kind == 'web' else self.path)
+        try:
+            return media.stat().st_mtime_ns
+        except OSError:
+            return 0
+
+    def clip_key(self, poster):
+        # Older caches could hold an animated cover instead of the native
+        # MP4 or web source. Leave the poster and scene caches reusable.
+        if self.kind in ('video', 'web'):
+            return key(('native-clip-v2', poster, self.modified_ns))
+        return poster
 
     def row(self):
         res = re.search(r'(4k|1440p|1080p)$', self.path.stem, re.I) if self.source == 'motion' else None
@@ -145,16 +234,45 @@ class Media:
             size = media.stat().st_size if media.is_file() else None
         except OSError:
             size = None
+        poster = self.poster
         return dict(name=self.name, kind=self.kind, source=self.source, id=self.id,
-                    poster=self.poster, tags=self.tags, author=self.author,
-                    size_bytes=size, resolution=res.group() if res else '', animated=self.animated)
+                    poster=poster, clip=self.clip_key(poster), tags=self.tags, author=self.author,
+                    size_bytes=size, resolution=res.group() if res else '', animated=self.animated,
+                    modified=self.modified_ns, has_controls=self.has_controls())
 
     def controls(self):
-        if not self.scene:
+        if not self.uses_engine:
             return {}
-        project = json.loads((self.path / 'project.json').read_text(encoding='utf-8-sig'))
+        try:
+            project = json.loads((self.path / 'project.json').read_text(encoding='utf-8-sig'))
+        except (OSError, ValueError):
+            return {}
         props = project.get('general', {}).get('properties', {})
         return props if isinstance(props, dict) else {}
+
+    def has_controls(self):
+        for key, prop in self.controls().items():
+            if key == 'schemecolor' or not isinstance(prop, dict):
+                continue
+            text = str(prop.get('text') or '').strip()
+            if not text or text.startswith('ui_browse_'):
+                continue
+            label, _promo = clean_we_label(text)
+            if not label:
+                continue
+            kind = str(prop.get('type') or '').lower()
+            if kind == 'slider':
+                minimum, maximum = prop.get('min', 0), prop.get('max', 100)
+                if type(minimum) not in (int, float) or type(maximum) not in (int, float) or maximum <= minimum:
+                    continue
+            elif kind == 'combo':
+                opts = [x for x in prop.get('options', []) if isinstance(x, dict) and isinstance(x.get('value'), (str, int, float))]
+                if not opts:
+                    continue
+            elif kind not in ('bool', 'color', 'textinput'):
+                continue
+            return True
+        return False
 
     @classmethod
     def from_path(cls, path, source='imported'):
@@ -262,7 +380,10 @@ def discover(engine):
                 if isinstance(value, (bool, int, float, str)):
                     preset[name] = value
             found[id] = replace(item, path=base.path, package=base.package, kind='scene', preset=preset)
-    return sorted(found.values(), key=lambda item: (item.name.casefold(), str(item.path)))
+    return sorted(
+        (item for item in found.values() if item.playable),
+        key=lambda item: (-item.modified_ns, item.name.casefold(), str(item.path)),
+    )
 
 
 def remote(url, target, seconds=14, max_size=4_000_000, cancel=None):
@@ -396,8 +517,14 @@ def online(req):
 
 
 def prune(folder, limit):
-    files = [p for p in entries(folder) if p.is_file() and p.suffix != '.part']
-    for p in sorted(files, key=lambda p: p.stat().st_mtime, reverse=True)[limit:]:
+    files = []
+    for path in entries(folder):
+        try:
+            if path.suffix != '.part' and path.is_file():
+                files.append((path.stat().st_mtime, path))
+        except FileNotFoundError:
+            pass  # Another cache worker may have trimmed the entry.
+    for _, p in sorted(files, reverse=True)[limit:]:
         p.unlink(missing_ok=True)
 
 
@@ -469,7 +596,7 @@ def thumbs(paths):
                                 pass  # Keep the available cover if decoding fails.
                         canvas.paste(ImageOps.fit(image, POSTER_SIZE, Image.Resampling.LANCZOS))
             except (OSError, ValueError, subprocess.SubprocessError):
-                if not unicode_title(name):
+                if source and not unicode_title(name):
                     return
             if unicode_title(name):
                 font_root = Path(os.environ.get('WINDIR', r'C:\Windows')) / 'Fonts'
@@ -513,6 +640,227 @@ def thumbs(paths):
     with ThreadPoolExecutor(max_workers=4) as pool:
         list(pool.map(one, paths))
     prune(target, 256)
+
+
+def write_fan_preview(dst, image, scene_camera=0):
+    from io import BytesIO
+    from PIL import Image
+
+    width, height = FAN_SIZE
+    image.thumbnail(FAN_SIZE, Image.Resampling.LANCZOS)
+    # Keep the rendered aspect without cropping; store the occupied extent
+    # and the scene camera type in the extra row of the GPU texture.
+    canvas = Image.new('RGBA', (width, height + 1))
+    canvas.paste(image, (0, 0))
+    canvas.putpixel((0, height), tuple(image.width.to_bytes(2, 'little')
+                                       + image.height.to_bytes(2, 'little')))
+    canvas.putpixel((1, height), (scene_camera, 0, 0, 255))
+    encoded = BytesIO()
+    canvas.save(encoded, format='PNG', compress_level=1)
+    atomic(dst, encoded.getvalue())
+
+
+def fan_previews(paths):
+    """Build static previews without baking a crop for any given window."""
+    from concurrent.futures import ThreadPoolExecutor
+    from PIL import Image, ImageOps
+
+    target = CACHE / FAN_PREVIEWS
+    target.mkdir(parents=True, exist_ok=True)
+    width, height = FAN_SIZE
+
+    def read(path, frame):
+        if path.suffix.lower() in VIDEO:
+            decoder = shutil.which('ffmpeg')
+            if not decoder:
+                raise OSError('ffmpeg unavailable')
+            cmd = [decoder, '-nostdin', '-loglevel', 'error', '-y',
+                   '-protocol_whitelist', 'file', '-threads', '1']
+            output = ['-i', str(path), '-frames:v', '1', '-filter_threads', '1', '-vf',
+                      f"scale='min(iw,{width})':'min(ih,{height})':force_original_aspect_ratio=decrease:flags=lanczos",
+                      '-an', '-threads', '1', str(frame)]
+            for seek in (['-ss', '4'], ['-ss', '0.3'], []):
+                subprocess.run(cmd + seek + output, stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL, creationflags=CREATE_NO_WINDOW | 0x40, timeout=8)
+                if frame.is_file():
+                    break
+            path = frame
+        with Image.open(path) as source:
+            if source.width * source.height > 32_000_000:
+                raise ValueError('Preview too large')
+            # Pillow opens animated formats on their first frame.
+            return ImageOps.exif_transpose(source).convert('RGB')
+
+    def one(row):
+        key, sources = row
+        dst = target / f'{key}.png'
+        if dst.is_file():
+            return
+        with tempfile.TemporaryDirectory() as tmp:
+            image = None
+            for source in sources:
+                try:
+                    image = read(Path(source), Path(tmp) / 'frame.png')
+                    break
+                except (OSError, ValueError, subprocess.SubprocessError):
+                    continue
+            if image is None:
+                return
+            write_fan_preview(dst, image)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        list(pool.map(one, paths))
+    prune(target, 4096)
+
+
+def clip_ready(path):
+    """An H.264 clip written by `encode_clip`. It's renamed into place only
+    when complete, so a stream that starts with its SPS is whole."""
+    try:
+        with path.open('rb') as file:
+            head = file.read(5)
+            return (head[:4] == b'\0\0\0\1' and head[4] & 31 in (7, 9)
+                    and os.fstat(file.fileno()).st_size > 1024)
+    except OSError:
+        return False
+
+
+def legacy_clip(target, key):
+    """An older `.ikc`/`.hapq` clip the viewer can show until it's replaced."""
+    return any((target / (key + ext)).is_file() for ext in LEGACY_EXTS)
+
+
+def drop_legacy(target, key):
+    for ext in LEGACY_EXTS:
+        try:
+            (target / (key + ext)).unlink(missing_ok=True)
+        except OSError:
+            pass  # Still open; prune_clips removes it later.
+
+
+def prune_clips(target, local, preferred=(), *, free_bytes=None):
+    files = []
+    for path in entries(target):
+        if not re.fullmatch(r'[0-9a-f]{24}\.(?:h264|ikc|hapq|still)', path.name):
+            continue
+        if path.suffix in LEGACY_EXTS and (path.parent / (path.stem + CLIP_EXT)).is_file():
+            # Replaced by its H.264 clip.
+            try:
+                path.unlink()
+            except OSError:
+                pass
+            continue
+        if path.stem in local:
+            continue
+        try:
+            stat = path.stat()
+            files.append((stat.st_mtime, stat.st_size, path))
+        except OSError:
+            continue
+    budget = CLIP_EXTRA_CACHE_BYTES
+    if free_bytes is not None:
+        budget = max(0, min(budget, sum(size for _, size, _ in files) + free_bytes - CLIP_FREE_BYTES))
+    total = 0
+    removed = set()
+    for i, (_, size, path) in enumerate(
+            sorted(files, key=lambda entry: (entry[2].stem in preferred, entry[0]), reverse=True)):
+        if total + size > budget or i >= 256:
+            try:
+                path.unlink(missing_ok=True)
+                removed.add(path.stem)
+            except OSError:
+                pass
+        else:
+            total += size
+    return removed
+
+
+def image_clip(input_path, raw, cancel):
+    from PIL import Image, ImageOps
+
+    with Image.open(input_path) as image, raw.open('wb') as file:
+        if not getattr(image, 'is_animated', False) or image.width * image.height > 16_000_000:
+            return False
+        first = 1 if image.info.get('default_image') else 0
+        elapsed = 0
+        tick = 0
+        while tick < CLIP_FRAMES:
+            for i in range(first, image.n_frames):
+                if cancel.is_set():
+                    return False
+                image.seek(i)
+                elapsed += max(10, image.info.get('duration') or 1000 / CLIP_FPS)
+                end = min(CLIP_FRAMES, round(elapsed * CLIP_FPS / 1000))
+                if end > tick:
+                    frame = ImageOps.fit(image.convert('RGB'), CLIP_SIZE, Image.Resampling.LANCZOS).tobytes()
+                    for _ in range(tick, end):
+                        file.write(frame)
+                    tick = end
+                if tick == CLIP_FRAMES:
+                    return True
+        return False
+
+
+def encode_clip(id, source, folder, cancel, *, raw=False):
+    ffmpeg = shutil.which('ffmpeg')
+    if cancel.is_set():
+        return False
+    if not ffmpeg:
+        raise RuntimeError('FFmpeg no está disponible')
+    width, height = CLIP_SIZE
+    args = [ffmpeg, '-nostdin', '-loglevel', 'error', '-y', '-protocol_whitelist', 'file,pipe',
+            '-threads', '2' if not raw and source.suffix.lower() in VIDEO else '1']
+    if not raw and source.suffix.lower() not in VIDEO:
+        path = folder / 'image.rgb'
+        if not image_clip(source, path, cancel):
+            return False
+        source, raw = path, True
+    if raw:
+        args += ['-f', 'rawvideo', '-pixel_format', 'rgb24', '-video_size', f'{width}x{height}',
+                 '-framerate', str(CLIP_FPS)]
+    else:
+        args += ['-stream_loop', '-1']
+    args += ['-i', str(source), '-map', '0:v:0', '-an', '-sn', '-dn', '-filter_threads', '1']
+    # The panel shader converts BT.709 limited range (src/wallpapers.wgsl).
+    color = 'out_color_matrix=bt709:out_range=tv'
+    if raw:
+        args += ['-vf', f'scale={color}']
+    else:
+        args += ['-vf', f'fps={CLIP_FPS}:start_time=0,scale={width}:{height}:force_original_aspect_ratio=increase:'
+                 f'flags=lanczos:{color},crop={width}:{height},setsar=1']
+    target = CACHE / LOOPS
+    target.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=target, prefix=id + '-', suffix='.part', delete=False) as file:
+        tmp = Path(file.name)
+    try:
+        with tempfile.TemporaryFile() as errors, subprocess.Popen(
+            [*args, '-frames:v', str(CLIP_FRAMES), '-pix_fmt', 'yuv420p', '-threads', '2',
+             '-c:v', 'libx264', '-preset', 'medium', '-crf', '26', '-x264-params', CLIP_X264,
+             '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709',
+             '-color_range', 'tv', '-f', 'h264', str(tmp)],
+            stdout=subprocess.DEVNULL, stderr=errors,
+            creationflags=CREATE_NO_WINDOW | getattr(subprocess, 'BELOW_NORMAL_PRIORITY_CLASS', 0),
+        ) as child:
+            until = time.monotonic() + (90 if not raw else 45)
+            while child.poll() is None:
+                if cancel.wait(.08):
+                    child.kill()
+                    return False
+                if time.monotonic() >= until:
+                    child.kill()
+                    raise TimeoutError(f'FFmpeg tardó demasiado: {source.name}')
+            if cancel.is_set():
+                return False
+            if child.returncode:
+                errors.seek(0)
+                detail = errors.read(500).decode('utf-8', 'replace').strip().replace('\n', ' ')
+                raise RuntimeError(f'FFmpeg ({child.returncode}): {detail or source.name}')
+        if not clip_ready(tmp):
+            raise RuntimeError(f'Clip incompleto para {source.name}')
+        tmp.replace(target / (id + CLIP_EXT))
+        return True
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def import_file():
@@ -615,6 +963,9 @@ def main():
             value = dict(rows=rows, more=more, next_tag=tag)
         elif action == 'thumbs':
             thumbs(data)
+            return
+        elif action == 'fan-previews':
+            fan_previews(data)
             return
         elif action == 'download':
             value = dict(path=download(data))

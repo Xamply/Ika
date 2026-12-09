@@ -1,4 +1,5 @@
-mod collection;
+pub(crate) mod collection;
+mod menu;
 mod occlusion;
 mod paint;
 pub use occlusion::ClockOcclusion;
@@ -18,9 +19,17 @@ use winit::{
 };
 
 const SLIDE: f32 = 0.38;
+const CLOCK_FLIGHT: f32 = 0.38;
+
+struct ClockFlight {
+    side: Side,
+    from: Rect,
+    started: Instant,
+    restoring: bool,
+}
 const EASE: [f32; 4] = [0.16, 1.0, 0.3, 1.0];
 const HIDE: Duration = Duration::from_secs(5);
-const FORMATS: [(Style, &str); 8] = [
+pub const FORMATS: [(Style, &str); 8] = [
     (Style::Pixel, "Pixel Neón"),
     (Style::Minecraft, "Minecraft"),
     (Style::Ios, "iOS"),
@@ -183,7 +192,7 @@ struct Area {
 impl Area {
     fn from_window(window: &Window) -> Self {
         let size = window.inner_size();
-        let dpi = window.scale_factor() as f32;
+        let dpi = crate::ui_scale(window);
         let height = size.height as f32 / dpi;
         let top = 52.;
         Self {
@@ -266,7 +275,10 @@ enum Hit {
     Resize,
     Format,
     Style(Style),
-    Reset,
+    Dropdown(menu::Dropdown),
+    HourFormat(bool),
+    Overlay,
+    StowClock,
     Collection(collection::Hit),
     Folder,
     Shortcut(usize),
@@ -297,8 +309,15 @@ pub struct Widgets {
     cursor: Option<Pos2>,
     drag: Option<Drag>,
     pressed: Option<Hit>,
-    menu: Option<Pos2>,
+    menu: Option<menu::Menu>,
+    clock_overlay: bool,
+    stowed_clock: Option<Side>,
+    clock_flight: Option<ClockFlight>,
     dirty: bool,
+    clock_enabled: bool,
+    show_ampm: bool,
+    date_override: Option<crate::profile::ClockDateFormat>,
+    lang: crate::i18n::Lang,
     show_clock: bool,
     show_panels: bool,
     obscured_dock_amount: Option<f32>,
@@ -308,6 +327,8 @@ pub struct Widgets {
     next_slide: Option<Instant>,
     recent: std::collections::VecDeque<(String, String)>,
     news_scroll: f32,
+    /// The clock's resize handle shows for 2.5 s after a click on the clock (or while resizing).
+    handle_until: Option<Instant>,
 }
 
 impl Widgets {
@@ -327,7 +348,14 @@ impl Widgets {
             drag: None,
             pressed: None,
             menu: None,
+            clock_overlay: false,
+            stowed_clock: None,
+            clock_flight: None,
             dirty: true,
+            clock_enabled: true,
+            show_ampm: true,
+            date_override: None,
+            lang: crate::i18n::Lang::Es,
             show_clock: false,
             show_panels: false,
             obscured_dock_amount: None,
@@ -337,6 +365,7 @@ impl Widgets {
             next_slide: None,
             recent: Default::default(),
             news_scroll: 0.,
+            handle_until: None,
         }
     }
 
@@ -353,6 +382,69 @@ impl Widgets {
         self.dirty = true;
     }
 
+    pub fn style(&self) -> Style {
+        self.settings.style
+    }
+
+    pub fn set_style(&mut self, style: Style) {
+        if self.settings.style != style {
+            self.settings.style = style;
+            self.next_clock = Instant::now();
+            self.save();
+            self.dirty = true;
+        }
+    }
+
+    pub fn scale(&self) -> f32 {
+        self.settings.scale
+    }
+
+    pub fn set_preferred_scale(&mut self, window: &Window, scale: f32) {
+        let clamped = ((scale * 100.0).round() / 100.0).clamp(0.5, 2.5);
+        if (self.settings.scale - clamped).abs() > 0.001 {
+            self.set_scale(Area::from_window(window), clamped);
+            self.save();
+        }
+    }
+
+    pub fn clock_24h(&self) -> bool {
+        self.settings.clock_24h
+    }
+
+    pub fn set_clock_24h(&mut self, clock_24h: bool) {
+        if self.settings.clock_24h != clock_24h {
+            self.settings.clock_24h = clock_24h;
+            self.save();
+            self.dirty = true;
+        }
+    }
+
+    pub fn sync_display(
+        &mut self,
+        enabled: bool,
+        show_ampm: bool,
+        date_override: Option<crate::profile::ClockDateFormat>,
+        lang: crate::i18n::Lang,
+    ) -> bool {
+        if self.clock_enabled != enabled
+            || self.show_ampm != show_ampm
+            || self.date_override != date_override
+            || self.lang != lang
+        {
+            self.clock_enabled = enabled;
+            if !enabled {
+                self.menu = None;
+                self.drag = None;
+            }
+            self.show_ampm = show_ampm;
+            self.date_override = date_override;
+            self.lang = lang;
+            self.dirty = true;
+            return true;
+        }
+        false
+    }
+
     pub fn apply_webview(&mut self, style: Style, clock_24h: bool) {
         if !self.native_settings
             && (self.settings.style != style || self.settings.clock_24h != clock_24h)
@@ -364,6 +456,19 @@ impl Widgets {
             self.settings.clock_24h = clock_24h;
             self.dirty = true;
         }
+    }
+
+    pub fn is_favorite(&self, path: &str) -> bool {
+        self.collection.is_favorite(path)
+    }
+
+    pub fn favorites(&self) -> impl Iterator<Item = &String> {
+        self.collection.favorites()
+    }
+
+    pub fn toggle_favorite(&mut self, path: &str) -> bool {
+        self.dirty = true;
+        self.collection.toggle_favorite(path)
     }
 
     pub fn import_favorites(&mut self, favorites: &[String]) {
@@ -458,7 +563,25 @@ impl Widgets {
     }
 
     fn clock(&self, area: Area, now: Instant) -> Option<Rect> {
+        if !self.clock_enabled {
+            return None;
+        }
+
         let floating = area.clock(&self.settings);
+        if let Some(flight) = &self.clock_flight {
+            let t = if self.reduced_motion { 1. } else {
+                ((now - flight.started).as_secs_f32() / CLOCK_FLIGHT).clamp(0., 1.)
+            };
+            let t = crate::titlebar::ease(t, EASE);
+            let target = if flight.restoring { floating } else {
+                Self::panel_clock(area.panel(flight.side, self.amount(flight.side, now)), self.settings.style)
+            };
+            return Some(Rect::from_min_max(flight.from.min.lerp(target.min, t), flight.from.max.lerp(target.max, t)));
+        }
+        if let Some(side) = self.stowed_clock {
+            let amount = self.amount(side, now);
+            return (amount > 0.).then(|| Self::panel_clock(area.panel(side, amount), self.settings.style));
+        }
         let Some(side) = self.settings.docked_side else {
             return Some(floating);
         };
@@ -467,17 +590,7 @@ impl Widgets {
             return Some(floating);
         }
         Some({
-            let panel = area.panel(side, 1.);
-            let size = self.settings.style.size();
-            let scale = 1.0f32
-                .min((panel.width() - 24.) / size.x)
-                .min((panel.height() - 24.) / size.y)
-                .max(0.01);
-            let size = size * scale;
-            let docked = Rect::from_min_size(
-                pos2(panel.center().x - size.x * 0.5, panel.top() + 12.),
-                size,
-            );
+            let docked = Self::panel_clock(area.panel(side, 1.), self.settings.style);
             Rect::from_min_max(
                 floating.min.lerp(docked.min, amount),
                 floating.max.lerp(docked.max, amount),
@@ -485,37 +598,71 @@ impl Widgets {
         })
     }
 
+
+    fn panel_clock(panel: Rect, style: Style) -> Rect {
+        let size = style.size();
+        let scale = 1.0f32
+            .min((panel.width() - 24.) / size.x)
+            .min((panel.height() - 24.) / size.y)
+            .max(0.01);
+        let size = size * scale;
+        Rect::from_min_size(pos2(panel.center().x - size.x * 0.5, panel.top() + 12.), size)
+    }
+
+    pub fn clock_blends_with_wallpaper(&self, now: Instant) -> bool {
+        self.clock_overlay && !self.clock_front(now)
+    }
+
+    fn clock_front(&self, now: Instant) -> bool {
+        self.clock_flight.is_some() || self.stowed_clock.is_some()
+            || self.settings.docked_side.is_some_and(|side| self.amount(side, now) > 0.)
+    }
+
+    fn toggle_stowed(&mut self, area: Area, now: Instant) {
+        let Some(from) = self.clock(area, now) else { return };
+        let restoring = self.stowed_clock.is_some();
+        let side = self.stowed_clock.take().unwrap_or_else(|| self.settings.docked_side.unwrap_or_else(|| {
+            if from.center().x < area.stage.center().x { Side::Left } else { Side::Right }
+        }));
+        if self.settings.docked_side.take().is_some() {
+            self.save();
+        }
+        if !restoring {
+            self.stowed_clock = Some(side);
+            self.set_panel(side, true, now);
+            self.sides[side.index()].hide_at = Some(now + Duration::from_millis(740));
+        }
+        self.clock_flight = (!self.reduced_motion).then_some(ClockFlight { side, from, started: now, restoring });
+        self.handle_until = None;
+        self.dirty = true;
+    }
+
     fn content(&self, area: Area, side: Side, now: Instant) -> Rect {
         let mut bounds = area.panel(side, self.amount(side, now)).shrink(12.);
-        if self.settings.docked_side == Some(side)
-            && let Some(clock) = self.clock(area, now)
-        {
+        if self.clock_enabled && self.stowed_clock == Some(side) {
+            bounds.min.y = Self::panel_clock(area.panel(side, 1.), self.settings.style).bottom() + 12.;
+        } else if self.settings.docked_side == Some(side) && let Some(clock) = self.clock(area, now) {
             bounds.min.y = clock.bottom() + 12.;
         }
         bounds
     }
 
     fn read_hit(&self, area: Area, p: Pos2, now: Instant, home: &Home) -> Option<Hit> {
-        if let Some(menu) = self.menu {
-            let bounds = menu_rect(area, menu);
-            if bounds.contains(p) {
-                return menu_choices(bounds)
-                    .find(|(r, _, _)| r.contains(p))
-                    .map(|(_, hit, _)| hit)
-                    .or(Some(Hit::Panel));
-            }
+        if let Some(hit) = self.menu.as_ref().and_then(|menu| menu.hit(self, area, p)) {
+            return Some(hit);
         }
         let panel = self.panel_at(area, p, now);
-        if (panel.is_none() || panel == self.settings.docked_side)
+        if self.clock_flight.is_none()
+            && (panel.is_none() || panel == self.stowed_clock.or(self.settings.docked_side))
             && area.stage.contains(p)
             && let Some(r) = self.clock(area, now)
         {
-            if self.settings.docked_side.is_none() && handle(r).contains(p) {
+            if self.settings.docked_side.or(self.stowed_clock).is_none() && self.handle_shown(now) && handle(r).contains(p) {
                 return Some(Hit::Resize);
             }
             if r.contains(p) {
                 return Some(
-                    if self.settings.style == Style::Pixel && format_button(r).contains(p) {
+                    if self.stowed_clock.is_none() && self.settings.style == Style::Pixel && format_button(r).contains(p) {
                         Hit::Format
                     } else {
                         Hit::Clock
@@ -564,6 +711,10 @@ impl Widgets {
         let area = Area::from_window(window);
         let p = area.pointer(p);
         let previous = self.cursor.replace(p);
+        if let Some(menu) = &mut self.menu {
+            menu.hover(area, p, now);
+            self.dirty = true;
+        }
         let target = area.edge(p).or_else(|| self.panel_at(area, p, now));
         for side in Side::ALL {
             if target == Some(side) {
@@ -588,9 +739,9 @@ impl Widgets {
                 let size = area.clock(&self.settings).size();
                 self.store_rect(area, area.fit_clock(p - offset, size));
                 self.dirty = true;
-                return Some(CursorIcon::Grabbing);
+                return Some(CursorIcon::Default);
             }
-            Some(Drag::Move { .. }) => return Some(CursorIcon::Grab),
+            Some(Drag::Move { .. }) => return Some(CursorIcon::Default),
             Some(Drag::Resize { start, scale }) => {
                 let base = self.settings.style.size();
                 let delta = (p - start).dot(base) / base.length_sq();
@@ -602,12 +753,12 @@ impl Widgets {
         let hit = self.read_hit(area, p, now, home);
         self.dirty |= hit != previous.and_then(|p| self.read_hit(area, p, now, home));
         hit.map(|hit| match hit {
-            Hit::Panel => CursorIcon::Default,
-            Hit::Clock => CursorIcon::Grab,
+            Hit::Panel | Hit::Clock | Hit::Collection(collection::Hit::Surface) => {
+                CursorIcon::Default
+            }
             Hit::Resize => CursorIcon::NwseResize,
             Hit::Collection(collection::Hit::SearchField) => CursorIcon::Text,
-            Hit::Collection(collection::Hit::Surface) => CursorIcon::Default,
-            _ => CursorIcon::Pointer,
+            _ => CursorIcon::Default,
         })
     }
 
@@ -628,7 +779,7 @@ impl Widgets {
 
     pub fn close(&mut self, now: Instant) -> bool {
         let open = self.menu.is_some() || self.drag.is_some() || self.sides.iter().any(|p| p.open);
-        self.menu = None;
+        self.close_menu(now);
         if self.drag.take().is_some() {
             self.save();
         }
@@ -638,6 +789,15 @@ impl Widgets {
         }
         self.dirty |= open;
         open
+    }
+
+    fn close_menu(&mut self, now: Instant) {
+        if self.reduced_motion {
+            self.dirty |= self.menu.take().is_some();
+        } else if let Some(menu) = &mut self.menu {
+            menu.close(now);
+            self.dirty = true;
+        }
     }
 
     pub fn button(
@@ -657,7 +817,7 @@ impl Widgets {
             if pressed {
                 match hit {
                     Some(Hit::Clock | Hit::Resize | Hit::Format) => {
-                        self.menu = Some(p);
+                        self.menu = Some(menu::Menu::new(p, now));
                     }
                     Some(Hit::Collection(collection::Hit::Slot(index))) => {
                         self.collection.open_context(index, p);
@@ -667,7 +827,13 @@ impl Widgets {
                     Some(Hit::Collection(collection::Hit::Selected)) => {
                         return (true, Some(Action::InstanceFolder(home.selected())));
                     }
-                    _ => return (false, None),
+                    _ => {
+                        if self.menu.as_ref().and_then(|menu| menu.hit(self, area, p)).is_some() {
+                            return (true, None);
+                        }
+                        self.close_menu(now);
+                        return (false, None);
+                    }
                 }
                 self.dirty = true;
                 return (true, None);
@@ -677,9 +843,10 @@ impl Widgets {
         if pressed {
             let inside_menu = self
                 .menu
-                .is_some_and(|point| menu_rect(area, point).contains(p));
+                .as_ref()
+                .is_some_and(|menu| menu.hit(self, area, p).is_some());
             if !inside_menu {
-                self.dirty |= self.menu.take().is_some();
+                self.close_menu(now);
                 let hover_panel = self.panel_at(area, p, now);
                 if hover_panel == Some(Side::Left) && !matches!(hit, Some(Hit::Collection(_))) {
                     self.collection.dismiss();
@@ -692,13 +859,15 @@ impl Widgets {
             }
             self.pressed = hit;
             match (hit, self.clock(area, now)) {
-                (Some(Hit::Clock), Some(r)) => {
+                (Some(Hit::Clock), Some(r)) if self.stowed_clock.is_none() => {
+                    self.handle_until = Some(now + std::time::Duration::from_millis(2500));
                     self.drag = Some(Drag::Move {
                         start: p,
                         offset: p - r.min,
                     })
                 }
                 (Some(Hit::Resize), Some(r)) => {
+                    self.handle_until = None;
                     let scale = r.width() / self.settings.style.size().x;
                     self.drag = Some(Drag::Resize { start: p, scale });
                 }
@@ -709,6 +878,9 @@ impl Widgets {
         }
         let down = self.pressed.take();
         if let Some(drag) = self.drag.take() {
+            if matches!(drag, Drag::Resize { .. }) {
+                self.handle_until = Some(now + std::time::Duration::from_millis(2500));
+            }
             if let Drag::Move { start, .. } = drag
                 && (p - start).length() >= 3.
                 && let Some(side) = area.edge(p).or_else(|| self.panel_at(area, p, now))
@@ -725,23 +897,34 @@ impl Widgets {
         }
         let action = match down.filter(|_| hit == down) {
             Some(Hit::Format) => {
-                self.settings.clock_24h = !self.settings.clock_24h;
-                self.menu = None;
-                self.save();
+                self.set_clock_24h(!self.settings.clock_24h);
+                self.close_menu(now);
                 None
             }
             Some(Hit::Style(style)) => {
-                self.settings.style = style;
-                self.next_clock = now;
-                self.menu = None;
-                self.save();
+                self.set_style(style);
+                self.close_menu(now);
                 None
             }
-            Some(Hit::Reset) => {
-                self.settings.docked_side = None;
-                self.set_scale(area, 1.);
-                self.menu = None;
-                self.save();
+            Some(Hit::Dropdown(dropdown)) => {
+                if let Some(menu) = &mut self.menu {
+                    menu.open_dropdown(dropdown, now);
+                }
+                None
+            }
+            Some(Hit::HourFormat(hours_24)) => {
+                self.set_clock_24h(hours_24);
+                self.close_menu(now);
+                None
+            }
+            Some(Hit::Overlay) => {
+                self.clock_overlay = !self.clock_overlay;
+                self.close_menu(now);
+                None
+            }
+            Some(Hit::StowClock) => {
+                self.toggle_stowed(area, now);
+                self.close_menu(now);
                 None
             }
             Some(Hit::Collection(hit)) => {
@@ -785,7 +968,7 @@ impl Widgets {
         let area = Area::from_window(window);
         let p = area.pointer(pointer);
         if ctrl
-            && self.settings.docked_side.is_none()
+            && self.settings.docked_side.or(self.stowed_clock).is_none()
             && matches!(
                 self.read_hit(area, p, now, home),
                 Some(Hit::Clock | Hit::Resize | Hit::Format)
@@ -839,6 +1022,19 @@ impl Widgets {
                 .any(|p| p.open || p.slide.running(now, SLIDE))
     }
 
+    pub fn dragging(&self) -> bool {
+        self.drag.is_some()
+    }
+
+    pub fn clock_sliding(&self, now: Instant) -> bool {
+        self.show_panels && (self.clock_flight.is_some()
+            || self.stowed_clock.is_some_and(|side| self.sides[side.index()].slide.running(now, SLIDE)))
+    }
+
+    pub fn sliding(&self, now: Instant) -> bool {
+        self.clock_sliding(now) || self.show_panels && self.sides.iter().any(|p| p.slide.running(now, SLIDE))
+    }
+
     pub fn tick(&mut self, show_clock: bool, show_panels: bool, now: Instant) -> bool {
         if self.show_panels != show_panels {
             self.show_panels = show_panels;
@@ -848,6 +1044,8 @@ impl Widgets {
                     .filter(|_| show_clock)
                     .map(|side| self.amount(side, now));
                 self.close(now);
+                self.menu = None;
+                self.clock_flight = None;
                 for panel in &mut self.sides {
                     panel.slide = Transition::new([0.], now);
                 }
@@ -890,9 +1088,25 @@ impl Widgets {
                 self.set_panel(side, false, now);
             }
         }
-        let animating = self.sides.iter().any(|p| p.slide.running(now, SLIDE))
-            || (!self.reduced_motion && self.sides[Side::Left.index()].open);
-        self.next_slide = animating.then_some(now + crate::COMPOSITOR_FRAME_INTERVAL);
+        if self.clock_flight.as_ref().is_some_and(|f| (now - f.started).as_secs_f32() >= CLOCK_FLIGHT) {
+            self.clock_flight = None;
+            self.dirty = true;
+        }
+        if self.menu.as_ref().is_some_and(|m| m.finished(now, self.reduced_motion)) {
+            self.menu = None;
+            self.dirty = true;
+        }
+        let sliding = self.sliding(now);
+        let animating = sliding || (!self.reduced_motion
+            && (self.menu.is_some() || self.sides[Side::Left.index()].open));
+        self.next_slide = if sliding {
+            // Slide panels at native monitor refresh cadence (capped by main.rs VSync/native interval).
+            Some(now + Duration::from_millis(4))
+        } else if animating {
+            Some(now + crate::COMPOSITOR_FRAME_INTERVAL)
+        } else {
+            None
+        };
         // Paint one final frame after the transition has stopped too.
         let was_dirty = std::mem::replace(&mut self.dirty, animating);
         was_dirty || animating
@@ -905,6 +1119,7 @@ impl Widgets {
         [
             Some(self.next_clock.max(now)),
             self.next_slide,
+            self.handle_until.filter(|t| *t > now),
             (self.drag.is_none())
                 .then(|| {
                     Side::ALL
@@ -918,6 +1133,11 @@ impl Widgets {
         .into_iter()
         .flatten()
         .min()
+    }
+
+    /// Whether the clock's resize handle is visible (and usable).
+    pub(crate) fn handle_shown(&self, now: Instant) -> bool {
+        matches!(self.drag, Some(Drag::Resize { .. })) || self.handle_until.is_some_and(|t| now < t)
     }
 
     fn activity_height(&self, r: Rect) -> f32 {
@@ -992,31 +1212,4 @@ fn handle(r: Rect) -> Rect {
 fn format_button(r: Rect) -> Rect {
     let s = r.width() / 284.;
     rect(r.right() - 75. * s, r.top() + 9. * s, 62. * s, 18. * s)
-}
-
-fn menu_rect(area: Area, p: Pos2) -> Rect {
-    area.fit_clock(p, vec2(245., 182.))
-}
-
-fn menu_choices(r: Rect) -> impl Iterator<Item = (Rect, Hit, &'static str)> {
-    FORMATS
-        .into_iter()
-        .map(|(style, name)| (Hit::Style(style), name))
-        .chain([
-            (Hit::Format, "Cambiar 12 / 24 h"),
-            (Hit::Reset, "Tamaño original"),
-        ])
-        .enumerate()
-        .map(move |(i, (hit, name))| {
-            (
-                rect(
-                    r.left() + 5. + (i % 2) as f32 * 118.,
-                    r.top() + 7. + (i / 2) as f32 * 34.,
-                    115.,
-                    30.,
-                ),
-                hit,
-                name,
-            )
-        })
 }

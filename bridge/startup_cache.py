@@ -9,7 +9,7 @@ import struct
 
 import catalog
 
-VIDEO_PART = 'video-mpv.exe'
+VIDEO_PART = 'video.exe'
 
 
 HEADER = struct.Struct('<4sIIII')
@@ -24,7 +24,7 @@ def stamp(path):
         return str(path), None, None
 
 
-def primary_size():
+def primary_display():
     u = c.WinDLL('user32')
     gdi = c.WinDLL('gdi32')
     u.GetDC.argtypes = [w.HWND]
@@ -33,9 +33,10 @@ def primary_size():
     gdi.GetDeviceCaps.argtypes = [w.HDC, c.c_int]
     dc = u.GetDC(None)
     if not dc:
-        return 0, 0
+        return 0, 0, 0
     try:
-        return gdi.GetDeviceCaps(dc, 118), gdi.GetDeviceCaps(dc, 117)
+        # DESKTOPHORZRES, DESKTOPVERTRES, VREFRESH
+        return tuple(gdi.GetDeviceCaps(dc, cap) for cap in (118, 117, 116))
     finally:
         u.ReleaseDC(None, dc)
 
@@ -45,7 +46,7 @@ class FrameCache:
         self.root = root
         self.root.mkdir(parents=True, exist_ok=True)
         self.scene = [1, stamp(engine / 'wallpaper64.exe'), stamp(engine / 'version.json'),
-                      stamp(binaries / 'producer.dll'), primary_size(), scene_720p, fps]
+                      stamp(binaries / 'producer.dll'), primary_display()[:2], scene_720p, fps]
         video = binaries / (VIDEO_PART if (binaries / VIDEO_PART).is_file() else 'video.exe')
         self.media = [1, stamp(video), stamp(binaries / 'libmpv-2.dll')]
 
@@ -64,16 +65,22 @@ class FrameCache:
 
     @staticmethod
     def ready(path):
+        return FrameCache.size(path) is not None
+
+    @staticmethod
+    def size(path):
         if path is None:
-            return False
+            return None
         try:
             with path.open('rb') as file:
                 magic, width, height, fmt, payload = HEADER.unpack(file.read(HEADER.size))
-                return (magic == b'IKF1' and 0 < width <= 8192 and 0 < height <= 8192
+                if (magic == b'IKF1' and 0 < width <= 8192 and 0 < height <= 8192
                         and fmt in (28, 87) and 0 < payload <= width * height * 4
-                        and os.fstat(file.fileno()).st_size == HEADER.size + payload)
+                        and os.fstat(file.fileno()).st_size == HEADER.size + payload):
+                    return width, height
         except (OSError, struct.error):
-            return False
+            pass
+        return None
 
     def trim(self, keep):
         try:

@@ -125,6 +125,10 @@ for key, (x, y, _, _) in layers.items():
         im = Image.new('RGBA', alpha.size)
         im.putalpha(alpha)
         add(key, im, (x, y), trim=False)
+    elif key == 'chassis':
+        # Specs bar icons, labels and separators are rendered dynamically by profile::specs.
+        im.paste((4, 4, 22, 255), (120, 158, 902, 203))
+        add(key, im, (x, y))
     elif key == 'play_icon':
         alpha = im.getchannel('A')
         near = alpha.filter(ImageFilter.GaussianBlur(1))

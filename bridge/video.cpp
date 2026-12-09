@@ -1,6 +1,5 @@
 #include <windows.h>
 #include <d3d11_4.h>
-#include <d3dcompiler.h>
 #include <dxgi.h>
 #include <dxgi1_3.h>
 #include <mfapi.h>
@@ -78,8 +77,14 @@ struct MpvApi {
 
     ~MpvApi() { if (module) FreeLibrary(module); }
 
-    bool load() {
+    bool load(const wchar_t* mpv_dll_dir = nullptr) {
         std::vector<std::wstring> candidates;
+        if (mpv_dll_dir && *mpv_dll_dir) {
+            std::wstring dir(mpv_dll_dir);
+            if (dir.back() != L'\\' && dir.back() != L'/') dir.push_back(L'\\');
+            candidates.push_back(dir + L"libmpv-2.dll");
+            candidates.push_back(dir + L"mpv-2.dll");
+        }
         wchar_t explicit_path[32768]{};
         const DWORD n = GetEnvironmentVariableW(L"IKA_MPV_DLL", explicit_path, ARRAYSIZE(explicit_path));
         if (n && n < ARRAYSIZE(explicit_path)) candidates.emplace_back(explicit_path);
@@ -164,12 +169,30 @@ struct LoopFade {
             }
         )";
         ComPtr<ID3DBlob> vertex, pixel;
-        TRY(D3DCompile(shader, sizeof(shader) - 1, nullptr, nullptr, nullptr,
-                       "vertex", "vs_4_0", 0, 0, &vertex, nullptr));
-        TRY(D3DCompile(shader, sizeof(shader) - 1, nullptr, nullptr, nullptr,
-                       "pixel", "ps_4_0", 0, 0, &pixel, nullptr));
-        TRY(device->CreateVertexShader(vertex->GetBufferPointer(), vertex->GetBufferSize(), nullptr, &vs));
-        TRY(device->CreatePixelShader(pixel->GetBufferPointer(), pixel->GetBufferSize(), nullptr, &ps));
+        HMODULE compiler = LoadLibraryW(L"d3dcompiler_47.dll");
+        if (!compiler) return HRESULT_FROM_WIN32(GetLastError());
+        struct CompilerGuard {
+            HMODULE m;
+            ~CompilerGuard() { if (m) FreeLibrary(m); }
+        } compiler_guard{compiler};
+        using D3DCompileFn = HRESULT(WINAPI*)(
+            LPCVOID, SIZE_T, LPCSTR, const D3D_SHADER_MACRO*, ID3DInclude*,
+            LPCSTR, LPCSTR, UINT, UINT, ID3DBlob**, ID3DBlob**);
+        const auto compile = reinterpret_cast<D3DCompileFn>(GetProcAddress(compiler, "D3DCompile"));
+        if (!compile) return HRESULT_FROM_WIN32(GetLastError());
+        {
+            ComPtr<ID3DBlob> vblob, pblob;
+            TRY(compile(shader, sizeof(shader) - 1, nullptr, nullptr, nullptr,
+                        "vertex", "vs_4_0", 0, 0, &vblob, nullptr));
+            TRY(compile(shader, sizeof(shader) - 1, nullptr, nullptr, nullptr,
+                        "pixel", "ps_4_0", 0, 0, &pblob, nullptr));
+            vertex = std::move(vblob);
+            pixel = std::move(pblob);
+            TRY(device->CreateVertexShader(vertex->GetBufferPointer(), vertex->GetBufferSize(), nullptr, &vs));
+            TRY(device->CreatePixelShader(pixel->GetBufferPointer(), pixel->GetBufferSize(), nullptr, &ps));
+            vertex.Reset();
+            pixel.Reset();
+        }
         D3D11_BLEND_DESC state{};
         auto& rt = state.RenderTarget[0];
         rt.BlendEnable = TRUE;
@@ -215,8 +238,18 @@ struct LoopFade {
     }
 };
 
-static HRESULT still(const wchar_t* file, ID3D11Device* device, ID3D11Device5* dev5,
-                     ID3D11DeviceContext4* context, HANDLE parent) {
+#include "native_video.h"
+#include "mp4_mft_video.h"
+
+static HRESULT still(const IkaVideoConfig& cfg) {
+    const wchar_t* file = cfg.file_path;
+    HANDLE parent = cfg.stop_event;
+    SharedD3d11Lease d3d_lease;
+    TRY_CFG(cfg, d3d_lease.acquire(false));
+    auto& d3d = d3d_lease.get();
+    ID3D11Device* device = d3d.device.Get();
+    ID3D11Device5* dev5 = d3d.dev5.Get();
+    ID3D11DeviceContext4* context = d3d.context.Get();
     D3D11_TEXTURE2D_DESC desc{};
     ComPtr<ID3D11Texture2D> shared;
     {
@@ -253,10 +286,13 @@ static HRESULT still(const wchar_t* file, ID3D11Device* device, ID3D11Device5* d
     TRY(dev5->CreateFence(0, D3D11_FENCE_FLAG_SHARED, IID_PPV_ARGS(&used)));
     TRY(ready->CreateSharedHandle(nullptr, GENERIC_ALL, nullptr, &ready_handle.value));
     TRY(used->CreateSharedHandle(nullptr, GENERIC_ALL, nullptr, &used_handle.value));
-    TRY(context->Signal(ready.Get(), 1));
-    context->Flush();
-    cache_first_frame(context, shared.Get());
-    if (!publish_info(desc, texture, ready_handle.value, used_handle.value)) return E_FAIL;
+    {
+        std::lock_guard ctx_guard(d3d.ctx_lock);
+        TRY_CFG(cfg, context->Signal(ready.Get(), 1));
+        context->Flush();
+        cache_first_frame_to(cfg.cache_frame_path, context, shared.Get());
+    }
+    if (!publish_info_to(cfg.info_path, cfg.frame_event_name, desc, texture, ready_handle.value, used_handle.value)) return E_FAIL;
     SetProcessWorkingSetSize(GetCurrentProcess(), (SIZE_T)-1, (SIZE_T)-1);
     // The image is immutable; keep its handles alive without submitting fake frames.
     return WaitForSingleObject(parent, INFINITE) == WAIT_OBJECT_0 ? S_OK : E_FAIL;
@@ -273,8 +309,8 @@ static std::string utf8_path(const wchar_t* path) {
     return result;
 }
 
-static HRESULT mpv_failure(const wchar_t* message, int error = 0) {
-    log_status(message, error < 0 ? E_FAIL : HRESULT_FROM_WIN32(ERROR_GEN_FAILURE));
+static HRESULT mpv_failure(const IkaVideoConfig& cfg, const wchar_t* message, int error = 0) {
+    log_status_to(cfg.log_path, message, error < 0 ? E_FAIL : HRESULT_FROM_WIN32(ERROR_GEN_FAILURE));
     return E_FAIL;
 }
 
@@ -282,33 +318,36 @@ static HRESULT mpv_failure(const wchar_t* message, int error = 0) {
 // texture consumed by the DX12 viewer. This removes Media Foundation's
 // TransferVideoFrame compositor and its extra 3D pass while retaining the
 // existing fence and first-frame contract.
-static HRESULT play_mpv(const wchar_t* file, HANDLE parent) {
+static HRESULT play_mpv(const IkaVideoConfig& cfg) {
+    const wchar_t* file = cfg.file_path;
+    HANDLE parent = cfg.stop_event;
+    const DWORD max_width = cfg.max_width;
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> immediate;
-    TRY(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr,
+    TRY_CFG(cfg, D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr,
         D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT, nullptr, 0,
         D3D11_SDK_VERSION, &device, nullptr, &immediate));
     ComPtr<ID3D11Multithread> guard;
-    TRY(device.As(&guard));
+    TRY_CFG(cfg, device.As(&guard));
     guard->SetMultithreadProtected(TRUE);
     ComPtr<ID3D11Device5> dev5;
     ComPtr<ID3D11DeviceContext4> context;
-    TRY(device.As(&dev5));
-    TRY(immediate.As(&context));
+    TRY_CFG(cfg, device.As(&dev5));
+    TRY_CFG(cfg, immediate.As(&context));
 
     Handle update{CreateEventW(nullptr, FALSE, FALSE, nullptr)};
     Handle consumed{CreateEventW(nullptr, FALSE, FALSE, nullptr)};
     if (!update.value || !consumed.value) return HRESULT_FROM_WIN32(GetLastError());
     // Destroy libmpv before closing the event its render callback can signal.
     MpvPlayer player;
-    if (!player.api.load()) return HRESULT_FROM_WIN32(ERROR_MOD_NOT_FOUND);
+    if (!player.api.load(cfg.mpv_dll_dir)) return HRESULT_FROM_WIN32(ERROR_MOD_NOT_FOUND);
     player.handle = player.api.create();
-    if (!player.handle) return mpv_failure(L"mpv_create failed");
+    if (!player.handle) return mpv_failure(cfg, L"mpv_create failed");
     const auto option = [&](const char* name, const char* value) {
         return player.api.set_option_string(player.handle, name, value);
     };
-    const bool copy_decode = GetEnvironmentVariableW(L"IKA_MPV_COPY", nullptr, 0) != 0;
-    const bool software_decode = GetEnvironmentVariableW(L"IKA_MPV_SOFTWARE", nullptr, 0) != 0;
+    const bool copy_decode = cfg.mpv_copy != 0;
+    const bool software_decode = cfg.mpv_software != 0;
     // D3D11VA zero-copy and direct rendering are the key differences from the
     // old Media Foundation path. No OSD, scripts, subtitles or audio output
     // are needed for a wallpaper; the launcher controls mute separately.
@@ -316,9 +355,10 @@ static HRESULT play_mpv(const wchar_t* file, HANDLE parent) {
         {"vo", "libmpv"}, {"profile", "fast"},
         {"hwdec", software_decode ? "no" : (copy_decode ? "d3d11va-copy" : "d3d11va")},
         {"d3d11va-zero-copy", software_decode || copy_decode ? "no" : "yes"},
-        {"vd-lavc-dr", "yes"}, {"vd-lavc-threads", "2"}, {"hwdec-extra-frames", "2"}, {"loop-file", "inf"},
+        {"vd-lavc-dr", "yes"}, {"vd-lavc-threads", "2"},
+        {"hwdec-extra-frames", (max_width && max_width <= 720) ? "2" : "3"}, {"loop-file", "inf"},
         {"keepaspect", "yes"},
-        {"panscan", "1"}, {"osd-level", "0"}, {"osc", "no"},
+        {"panscan", "1"}, {"osd-level", "0"}, {"osc", "no"}, {"sub", "no"},
         {"load-scripts", "no"}, {"audio-client-name", "Ika MPV"},
         // Never let mpv trade source frames for a lower GPU figure. Hardware
         // decode plus zero-copy presentation keeps the native cadence while
@@ -327,7 +367,8 @@ static HRESULT play_mpv(const wchar_t* file, HANDLE parent) {
         {"pause", "yes"},
         // Dropping decoded frames reduces GPU use but breaks source cadence.
         {"framedrop", "no"}, {"interpolation", "no"},
-        {"video-timing-offset", "0"}, {"demuxer-max-bytes", "8MiB"},
+        {"video-timing-offset", "0"},
+        {"demuxer-max-bytes", (max_width && max_width <= 720) ? "2MiB" : "6MiB"},
         {"demuxer-max-back-bytes", "0MiB"}, {"cache", "no"},
         {"cache-secs", "0"}, {"video-reversal-buffer", "0"},
         {"audio-reversal-buffer", "0"},
@@ -335,16 +376,21 @@ static HRESULT play_mpv(const wchar_t* file, HANDLE parent) {
         {"dither-depth", "no"}, {"correct-downscaling", "no"}, {"sigmoid-upscaling", "no"},
         {"hdr-compute-peak", "no"},
     }) {
-        if (option(name, value) < 0) return mpv_failure(L"mpv option rejected");
+        if (option(name, value) < 0) return mpv_failure(cfg, L"mpv option rejected");
     }
-    char cover_start[48]{}, cover_end[48]{};
-    if (GetEnvironmentVariableA("IKA_PROFILE_VIDEO_START", cover_start, sizeof(cover_start)) > 0 &&
-        GetEnvironmentVariableA("IKA_PROFILE_VIDEO_END", cover_end, sizeof(cover_end)) > 0) {
+    const bool want_audio = cfg.audio_event_name && *cfg.audio_event_name && !cfg.has_cover;
+    if (!want_audio) {
+        if (option("audio", "no") < 0) return mpv_failure(cfg, L"mpv audio disable rejected");
+    }
+    if (cfg.has_cover) {
+        char cover_start[48]{}, cover_end[48]{};
+        snprintf(cover_start, sizeof(cover_start), "%.6f", cfg.cover_start);
+        snprintf(cover_end, sizeof(cover_end), "%.6f", cfg.cover_end);
         if (option("start", cover_start) < 0 || option("ab-loop-a", cover_start) < 0 ||
-            option("ab-loop-b", cover_end) < 0 || option("audio", "no") < 0)
-            return mpv_failure(L"mpv profile cover options rejected");
+            option("ab-loop-b", cover_end) < 0)
+            return mpv_failure(cfg, L"mpv profile cover options rejected");
     }
-    if (player.api.initialize(player.handle) < 0) return mpv_failure(L"mpv_initialize failed");
+    if (player.api.initialize(player.handle) < 0) return mpv_failure(cfg, L"mpv_initialize failed");
     mpv_d3d11_init_params init{device.Get()};
     const char* api_type = MPV_RENDER_API_TYPE_D3D11;
     mpv_render_param render_init[] = {
@@ -353,20 +399,20 @@ static HRESULT play_mpv(const wchar_t* file, HANDLE parent) {
         {MPV_RENDER_PARAM_INVALID, nullptr},
     };
     if (player.api.render_context_create(&player.render, player.handle, render_init) < 0)
-        return mpv_failure(L"mpv D3D11 render context failed");
+        return mpv_failure(cfg, L"mpv D3D11 render context failed");
     player.api.render_context_set_update_callback(player.render, [](void* event) {
         SetEvent(static_cast<HANDLE>(event));
     }, update.value);
     const auto source = utf8_path(file);
     if (source.empty()) return E_INVALIDARG;
     const char* load[] = {"loadfile", source.c_str(), "replace", nullptr};
-    if (player.api.command(player.handle, load) < 0) return mpv_failure(L"mpv loadfile failed");
+    if (player.api.command(player.handle, load) < 0) return mpv_failure(cfg, L"mpv loadfile failed");
 
     DWORD width = 0, height = 0;
     for (int attempt = 0; attempt != 10000 && (!width || !height); ++attempt) {
         const auto* event = player.api.wait_event(player.handle, 0.001);
         if (event && (event->event_id == MPV_EVENT_SHUTDOWN || event->event_id == MPV_EVENT_END_FILE))
-            return mpv_failure(L"mpv ended before publishing a frame");
+            return mpv_failure(cfg, L"mpv ended before publishing a frame");
         int64_t w = 0, h = 0;
         if (player.api.get_property(player.handle, "video-params/w", MPV_FORMAT_INT64, &w) >= 0 &&
             player.api.get_property(player.handle, "video-params/h", MPV_FORMAT_INT64, &h) >= 0 &&
@@ -375,7 +421,10 @@ static HRESULT play_mpv(const wchar_t* file, HANDLE parent) {
             height = static_cast<DWORD>(h);
         }
     }
-    if (!width || !height) return mpv_failure(L"mpv video dimensions unavailable");
+    if (!width || !height) return mpv_failure(cfg, L"mpv video dimensions unavailable");
+    // Cap superultrawide / 8K render targets within 4K / primary-screen bounds
+    // so textures stay below hardware overlay limits and avoid excessive VRAM/copy load.
+    fit_video_output(max_width, width, height);
     D3D11_TEXTURE2D_DESC desc{};
     desc.Width = width;
     desc.Height = height;
@@ -396,17 +445,18 @@ static HRESULT play_mpv(const wchar_t* file, HANDLE parent) {
     TRY(ready->CreateSharedHandle(nullptr, GENERIC_ALL, nullptr, &ready_handle.value));
     TRY(used->CreateSharedHandle(nullptr, GENERIC_ALL, nullptr, &used_handle.value));
 
-    const bool warm = GetEnvironmentVariableW(L"IKA_WE_BRIDGE_PREPARE", nullptr, 0) != 0;
-    Handle audio{open_bridge_event(L"IKA_WE_BRIDGE_AUDIO", SYNCHRONIZE)};
-    SceneAudio audio_session;
-    audio_session.start(GetCurrentProcessId());
+    const bool warm = cfg.warm != 0;
+    Handle audio{want_audio ? open_named_event(cfg.audio_event_name, SYNCHRONIZE) : nullptr};
+    SceneAudio audio_session(want_audio ? cfg.audio_event_name : nullptr,
+                             want_audio ? cfg.audio_wake_name : nullptr);
+    if (want_audio) audio_session.start(GetCurrentProcessId());
     bool muted = true;
     bool paused = true;
     LoopFade loop;
     double duration = 0.0;
     UINT64 serial = 0;
     UINT64 armed = 0;
-    const bool loop_fade = GetEnvironmentVariableW(L"IKA_VIDEO_LOOP_FADE", nullptr, 0) != 0;
+    const bool loop_fade = cfg.loop_fade != 0;
     const HANDLE waits_for_use[] = {parent, consumed.value};
     const HANDLE waits_for_mpv[] = {parent, update.value};
 
@@ -424,6 +474,7 @@ static HRESULT play_mpv(const wchar_t* file, HANDLE parent) {
             if (result == WAIT_TIMEOUT) {
                 player.api.set_property_string(player.handle, "pause", "yes");
                 paused = true;
+                SetProcessWorkingSetSize(GetCurrentProcess(), (SIZE_T)-1, (SIZE_T)-1);
             }
             continue;
         }
@@ -438,9 +489,11 @@ static HRESULT play_mpv(const wchar_t* file, HANDLE parent) {
             audio_session.refresh();
             muted = mute;
         }
-        const auto* event = player.api.wait_event(player.handle, 0.0);
-        if (event && event->event_id == MPV_EVENT_SHUTDOWN) {
-            return mpv_failure(L"mpv shutdown");
+        while (const auto* event = player.api.wait_event(player.handle, 0.0)) {
+            if (event->event_id == MPV_EVENT_NONE) break;
+            if (event->event_id == MPV_EVENT_SHUTDOWN) {
+                return mpv_failure(cfg, L"mpv shutdown");
+            }
         }
         const auto updates = player.api.render_context_update(player.render);
         if (!(updates & MPV_RENDER_UPDATE_FRAME)) {
@@ -454,6 +507,9 @@ static HRESULT play_mpv(const wchar_t* file, HANDLE parent) {
         mpv_render_param info_param{MPV_RENDER_PARAM_NEXT_FRAME_INFO, &frame_info};
         if (player.api.render_context_get_info(player.render, info_param) < 0 ||
             !(frame_info.flags & MPV_RENDER_FRAME_INFO_PRESENT)) {
+            const DWORD result = WaitForMultipleObjects(2, waits_for_mpv, FALSE, 4);
+            if (result == WAIT_OBJECT_0) break;
+            if (result == WAIT_FAILED) return HRESULT_FROM_WIN32(GetLastError());
             continue;
         }
         const bool repeat = (frame_info.flags & MPV_RENDER_FRAME_INFO_REPEAT) != 0;
@@ -468,7 +524,7 @@ static HRESULT play_mpv(const wchar_t* file, HANDLE parent) {
             {MPV_RENDER_PARAM_INVALID, nullptr},
         };
         if (player.api.render_context_render(player.render, render_params) < 0) {
-            return mpv_failure(L"mpv D3D11 frame render failed");
+            return mpv_failure(cfg, L"mpv D3D11 frame render failed");
         }
         if (skip) continue;
 
@@ -490,8 +546,8 @@ static HRESULT play_mpv(const wchar_t* file, HANDLE parent) {
                 player.api.set_property_string(player.handle, "pause", "yes");
                 paused = true;
             }
-            cache_first_frame(context.Get(), shared.Get());
-            if (!publish_info(desc, texture_handle, ready_handle.value, used_handle.value)) return E_FAIL;
+            cache_first_frame_to(cfg.cache_frame_path, context.Get(), shared.Get());
+            if (!publish_info_to(cfg.info_path, cfg.frame_event_name, desc, texture_handle, ready_handle.value, used_handle.value)) return E_FAIL;
             if (loop_fade && loop.head && FAILED(loop.prepare(device.Get(), shared.Get(), duration))) loop = {};
             SetProcessWorkingSetSize(GetCurrentProcess(), (SIZE_T)-1, (SIZE_T)-1);
         } else if (serial == 60) {
@@ -501,20 +557,23 @@ static HRESULT play_mpv(const wchar_t* file, HANDLE parent) {
     return S_OK;
 }
 
-static HRESULT play_media_foundation(const wchar_t* file, HANDLE parent, bool image) {
+static HRESULT play_media_foundation(const IkaVideoConfig& cfg) {
+    const wchar_t* file = cfg.file_path;
+    HANDLE parent = cfg.stop_event;
+    const bool image = cfg.is_image != 0;
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> immediate;
-    TRY(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr,
+    TRY_CFG(cfg, D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr,
         D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT, nullptr, 0,
         D3D11_SDK_VERSION, &device, nullptr, &immediate));
     ComPtr<ID3D11Multithread> guard;
-    TRY(device.As(&guard));
+    TRY_CFG(cfg, device.As(&guard));
     guard->SetMultithreadProtected(TRUE);
     ComPtr<ID3D11Device5> dev5;
     ComPtr<ID3D11DeviceContext4> context;
-    TRY(device.As(&dev5));
-    TRY(immediate.As(&context));
-    if (image) return still(file, device.Get(), dev5.Get(), context.Get(), parent);
+    TRY_CFG(cfg, device.As(&dev5));
+    TRY_CFG(cfg, immediate.As(&context));
+    if (image) return still(cfg);
 
     UINT token{};
     ComPtr<IMFDXGIDeviceManager> manager;
@@ -535,12 +594,12 @@ static HRESULT play_media_foundation(const wchar_t* file, HANDLE parent, bool im
     auto engine = player.engine.Get();
     TRY(engine->SetMuted(TRUE));
     TRY(engine->SetVolume(0.0));
-    Handle audio{open_bridge_event(L"IKA_WE_BRIDGE_AUDIO", SYNCHRONIZE)};
+    Handle audio{open_named_event(cfg.audio_event_name, SYNCHRONIZE)};
     // Enforce the setting on the WASAPI session too: Media Foundation can
     // create a new audio renderer when the source or output device changes.
-    SceneAudio audio_session;
-    audio_session.start(GetCurrentProcessId());
-    const bool warm = GetEnvironmentVariableW(L"IKA_WE_BRIDGE_PREPARE", nullptr, 0) != 0;
+    SceneAudio audio_session(cfg.audio_event_name, cfg.audio_wake_name);
+    if (cfg.audio_event_name && *cfg.audio_event_name) audio_session.start(GetCurrentProcessId());
+    const bool warm = cfg.warm != 0;
     bool muted = true;
     TRY(engine->SetLoop(TRUE));
     BSTR url = SysAllocString(file);
@@ -563,7 +622,7 @@ static HRESULT play_media_foundation(const wchar_t* file, HANDLE parent, bool im
     LoopFade loop;
     double duration = 0.0;
     bool paused = false;
-    const bool loop_fade = GetEnvironmentVariableW(L"IKA_VIDEO_LOOP_FADE", nullptr, 0) != 0;
+    const bool loop_fade = cfg.loop_fade != 0;
     auto stall_start = std::chrono::steady_clock::now();
     while (WaitForSingleObject(parent, 4) == WAIT_TIMEOUT) {
         TRY(events->failure.load());
@@ -627,8 +686,8 @@ static HRESULT play_media_foundation(const wchar_t* file, HANDLE parent, bool im
                 TRY(engine->Pause());
                 paused = true;
             }
-            cache_first_frame(context.Get(), shared.Get());
-            if (!publish_info(desc, texture_handle, ready_handle.value, used_handle.value)) return E_FAIL;
+            cache_first_frame_to(cfg.cache_frame_path, context.Get(), shared.Get());
+            if (!publish_info_to(cfg.info_path, cfg.frame_event_name, desc, texture_handle, ready_handle.value, used_handle.value)) return E_FAIL;
             // Prepare the loop after publishing the first drawable frame.
             if (loop_fade && loop.head && FAILED(loop.prepare(device.Get(), shared.Get(), duration))) {
                 loop = {};
@@ -639,44 +698,122 @@ static HRESULT play_media_foundation(const wchar_t* file, HANDLE parent, bool im
     return S_OK;
 }
 
-int wmain(int argc, wchar_t** argv) {
-    timeBeginPeriod(1);
-    if (argc != 3 && (argc != 4 || wcscmp(argv[3], L"--image"))) return 2;
-    wchar_t* end{};
-    const auto pid = wcstoul(argv[2], &end, 10);
-    Handle parent{(*end || !pid) ? nullptr : OpenProcess(SYNCHRONIZE, FALSE, pid)};
-    if (!parent.value) return 3;
+extern "C" IKA_VIDEO_API int __stdcall ika_video_run(const IkaVideoConfig* cfg_ptr) {
+    if (!cfg_ptr || !cfg_ptr->file_path || !cfg_ptr->stop_event || !cfg_ptr->info_path) return 2;
+    const IkaVideoConfig& cfg = *cfg_ptr;
+    struct PeriodGuard {
+        PeriodGuard() { timeBeginPeriod(1); }
+        ~PeriodGuard() { timeEndPeriod(1); }
+    } period_guard;
     HRESULT hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     if (FAILED(hr)) return 4;
-    // Images still use the tiny WIC path. Set IKA_VIDEO_BACKEND=mf only for
-    // compatibility diagnostics; normal video playback is libmpv.
-    wchar_t backend[32]{};
-    const DWORD backend_size = GetEnvironmentVariableW(
-        L"IKA_VIDEO_BACKEND", backend, ARRAYSIZE(backend));
-    const bool use_media_foundation = argc == 4 ||
-        (backend_size && backend_size < ARRAYSIZE(backend) && _wcsicmp(backend, L"mf") == 0);
-    if (use_media_foundation) {
+    struct ComGuard { ~ComGuard() { CoUninitialize(); } } com_guard;
+
+    const bool is_image = cfg.is_image != 0;
+    const wchar_t* backend = cfg.backend_override;
+    const bool has_backend = backend && *backend;
+    const bool force_mf = is_image || (has_backend && _wcsicmp(backend, L"mf") == 0);
+    const bool force_mpv = !is_image && (
+        (has_backend && _wcsicmp(backend, L"mpv") == 0) ||
+        cfg.mpv_copy != 0 || cfg.mpv_software != 0);
+    const bool force_native = !is_image && has_backend && _wcsicmp(backend, L"native") == 0;
+    const bool force_mft = !is_image && has_backend && _wcsicmp(backend, L"mft") == 0;
+
+    if (is_image) {
+        hr = still(cfg);
+    } else if (force_mf) {
         if (SUCCEEDED(hr = MFStartup(MF_VERSION))) {
-            hr = play_media_foundation(argv[1], parent.value, argc == 4);
+            hr = play_media_foundation(cfg);
             MFShutdown();
         }
+    } else if (force_mft) {
+        hr = play_mp4_mft_d3d11(cfg);
+    } else if (force_native) {
+        hr = play_native_d3d11(cfg);
     } else {
-        hr = play_mpv(argv[1], parent.value);
-        if (hr == HRESULT_FROM_WIN32(ERROR_MOD_NOT_FOUND)) {
-            // Keep old installations usable until libmpv-2.dll is placed
-            // beside video-mpv.exe; normal packaged runs never take this path.
-            log_status(L"libmpv unavailable; using Media Foundation fallback", hr);
-            if (SUCCEEDED(hr = MFStartup(MF_VERSION))) {
-                hr = play_media_foundation(argv[1], parent.value, false);
-                MFShutdown();
+        hr = force_mpv ? kNativeVideoFallback : play_mp4_mft_d3d11(cfg);
+        if (hr == kNativeVideoFallback && !force_mpv) {
+            hr = play_native_d3d11(cfg);
+        }
+        if (hr == kNativeVideoFallback) {
+            if (!force_mpv) {
+                log_status_to(cfg.log_path, L"Native D3D11VA unavailable for media; using libmpv fallback", hr);
+            }
+            hr = play_mpv(cfg);
+            if (hr == HRESULT_FROM_WIN32(ERROR_MOD_NOT_FOUND)) {
+                log_status_to(cfg.log_path, L"libmpv unavailable; using Media Foundation fallback", hr);
+                if (SUCCEEDED(hr = MFStartup(MF_VERSION))) {
+                    IkaVideoConfig mf_cfg = cfg;
+                    mf_cfg.is_image = 0;
+                    hr = play_media_foundation(mf_cfg);
+                    MFShutdown();
+                }
             }
         }
     }
-    CoUninitialize();
-    timeEndPeriod(1);
     if (FAILED(hr)) {
-        log_status(L"Media playback failed", hr);
+        log_status_to(cfg.log_path, L"Media playback failed", hr);
         return 5;
     }
     return 0;
 }
+
+extern "C" IKA_VIDEO_API void __stdcall ika_video_trim() {
+    SharedD3d11::instance().trim_gpu();
+}
+
+#ifndef IKA_VIDEO_DLL
+int wmain(int argc, wchar_t** argv) {
+    if (argc < 3) return 2;
+    wchar_t* end{};
+    const auto pid = wcstoul(argv[2], &end, 10);
+    Handle parent{(*end || !pid) ? nullptr : OpenProcess(SYNCHRONIZE, FALSE, pid)};
+    if (!parent.value) return 3;
+    bool is_image = false;
+    DWORD max_width = 0;
+    for (int i = 3; i < argc; ++i) {
+        if (wcscmp(argv[i], L"--image") == 0) {
+            is_image = true;
+        } else if (wcscmp(argv[i], L"--max-width") == 0 && i + 1 < argc) {
+            wchar_t* width_end{};
+            const auto parsed = wcstoul(argv[++i], &width_end, 10);
+            if (*width_end || !parsed || parsed > 8192) return 2;
+            max_width = static_cast<DWORD>(parsed);
+        } else {
+            return 2;
+        }
+    }
+    auto get_env = [](const wchar_t* name, std::wstring& out) -> const wchar_t* {
+        wchar_t buf[32768]{};
+        const DWORD n = GetEnvironmentVariableW(name, buf, ARRAYSIZE(buf));
+        if (!n || n >= ARRAYSIZE(buf)) return nullptr;
+        out.assign(buf, n);
+        return out.c_str();
+    };
+    std::wstring info, log, frame_ev, cache_fr, audio_ev, audio_wk, backend;
+    IkaVideoConfig cfg{};
+    cfg.file_path = argv[1];
+    cfg.stop_event = parent.value;
+    cfg.info_path = get_env(L"IKA_WE_BRIDGE_INFO", info);
+    cfg.log_path = get_env(L"IKA_WE_BRIDGE_LOG", log);
+    cfg.frame_event_name = get_env(L"IKA_WE_BRIDGE_FRAME_EVENT", frame_ev);
+    cfg.cache_frame_path = get_env(L"IKA_WE_BRIDGE_CACHE_FRAME", cache_fr);
+    cfg.audio_event_name = get_env(L"IKA_WE_BRIDGE_AUDIO", audio_ev);
+    cfg.audio_wake_name = get_env(L"IKA_WE_BRIDGE_AUDIO_WAKE", audio_wk);
+    cfg.backend_override = get_env(L"IKA_VIDEO_BACKEND", backend);
+    cfg.max_width = max_width;
+    cfg.is_image = is_image ? 1 : 0;
+    cfg.warm = GetEnvironmentVariableW(L"IKA_WE_BRIDGE_PREPARE", nullptr, 0) != 0 ? 1 : 0;
+    cfg.loop_fade = GetEnvironmentVariableW(L"IKA_VIDEO_LOOP_FADE", nullptr, 0) != 0 ? 1 : 0;
+    cfg.mpv_copy = GetEnvironmentVariableW(L"IKA_MPV_COPY", nullptr, 0) != 0 ? 1 : 0;
+    cfg.mpv_software = GetEnvironmentVariableW(L"IKA_MPV_SOFTWARE", nullptr, 0) != 0 ? 1 : 0;
+    char cs[48]{}, ce[48]{};
+    if (GetEnvironmentVariableA("IKA_PROFILE_VIDEO_START", cs, sizeof(cs)) > 0 &&
+        GetEnvironmentVariableA("IKA_PROFILE_VIDEO_END", ce, sizeof(ce)) > 0) {
+        cfg.has_cover = 1;
+        cfg.cover_start = std::atof(cs);
+        cfg.cover_end = std::atof(ce);
+    }
+    return ika_video_run(&cfg);
+}
+#endif

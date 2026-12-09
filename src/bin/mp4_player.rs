@@ -5,13 +5,13 @@ use ika_wgpu_wallpaper_bridge::video::{Mp4Player, Mp4PlayerConfig, validate_mp4_
 fn main() -> ExitCode {
     let mut args = env::args_os().skip(1);
     let Some(video) = args.next().map(PathBuf::from) else {
-        eprintln!("Uso: mp4_player <archivo.mp4> [video-mpv.exe] [pid]");
+        eprintln!("Uso: mp4_player <archivo.mp4> [video.exe] [pid]");
         return ExitCode::from(2);
     };
     let backend = args.next().map(PathBuf::from).unwrap_or_else(|| {
         env::current_exe()
             .unwrap_or_default()
-            .with_file_name("video-mpv.exe")
+            .with_file_name("video.exe")
     });
     let parent_pid = args
         .next()

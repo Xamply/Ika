@@ -9,13 +9,11 @@ use windows::Win32::{
         Gdi::ScreenToClient,
     },
     UI::{
-        HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi},
         Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
         WindowsAndMessaging::{
-            GetClientRect, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTLEFT,
-            HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, IsZoomed, SM_CXPADDEDBORDER, SM_CXSIZEFRAME,
-            SM_CYSIZEFRAME, SPI_GETCLIENTAREAANIMATION, SystemParametersInfoW, WM_NCDESTROY,
-            WM_NCHITTEST,
+            GetClientRect, HTCLIENT, IsIconic, SC_MOVE, SC_RESTORE, SC_SIZE,
+            SPI_GETCLIENTAREAANIMATION, SystemParametersInfoW, WM_NCDESTROY, WM_NCHITTEST,
+            WM_SYSCOMMAND,
         },
     },
 };
@@ -83,6 +81,8 @@ pub(crate) const CSS_EASE: [f32; 4] = [0.25, 0.10, 0.25, 1.0];
 pub(crate) const ICON_EASE: [f32; 4] = [0.34, 1.56, 0.64, 1.0];
 const GLIDER_EASE: [f32; 4] = [0.34, 1.32, 0.64, 1.0];
 const GLIDER_DURATION: f32 = 0.46;
+// Smooth critically-damped deceleration for full-screen section slides (zero harsh bounce-back).
+const SECTION_EASE: [f32; 4] = [0.22, 1.0, 0.36, 1.0];
 
 #[derive(Clone, Copy)]
 pub(crate) struct Transition<const N: usize> {
@@ -170,15 +170,16 @@ impl Glider {
         self.0.sample(now, GLIDER_DURATION, GLIDER_EASE)
     }
 
-    fn running(&self, now: Instant) -> bool {
+    pub(crate) fn running(&self, now: Instant) -> bool {
         self.0.running(now, GLIDER_DURATION)
     }
 }
 
-fn tabs(selected: usize) -> ([[f32; 2]; 5], f32) {
+fn tabs() -> ([[f32; 2]; 5], f32) {
     let mut end = 0.0;
     let rects = std::array::from_fn(|i| {
-        let width = TAB_WIDTHS[usize::from(i == selected)][i];
+        // Reserve each tab's active (bold) width so switching sections never resizes or shifts the bar.
+        let width = TAB_WIDTHS[1][i];
         let left = end;
         end += width + 4.0;
         [left, width]
@@ -200,7 +201,7 @@ pub struct SectionMotion {
     pub direction: f32,
 }
 
-pub const SECTION_MOTION: f32 = GLIDER_DURATION;
+pub const SECTION_MOTION: f32 = 0.40;
 
 /// Section change length. `IKA_SLOW_SECTION=<factor>` slows it down to
 /// inspect the frames (diagnostic only).
@@ -219,7 +220,7 @@ fn section_duration() -> f32 {
 impl SectionMotion {
     /// 0..1 with the pill's overshooting curve (it passes 1 and settles).
     pub fn progress(&self, now: Instant) -> f32 {
-        ease(self.linear(now), GLIDER_EASE)
+        ease(self.linear(now), SECTION_EASE)
     }
 
     /// Linear 0..1, for the light sweep.
@@ -263,7 +264,7 @@ impl Titlebar {
             selected: 0,
             section: None,
             hover: None,
-            glider: Glider::new(glider_rect(tabs(0).0[0]), now),
+            glider: Glider::new(glider_rect(tabs().0[0]), now),
             labels: std::array::from_fn(|i| Transition::new([f32::from(i == 0)], now)),
             icons: std::array::from_fn(|i| {
                 Transition::new([0.0, if i == 0 { 1.08 } else { 1.0 }], now)
@@ -298,11 +299,11 @@ impl Titlebar {
             return Some(Hit::Picker(picker.hit(window, pos, now)));
         }
         let width = f64::from(window.inner_size().width);
-        let dpi = window.scale_factor();
+        let dpi = f64::from(crate::ui_scale(window));
         let panel_right = width - 12.0 * dpi;
         if self.notification_open
             && ((panel_right - 440.0 * dpi).max(12.0 * dpi)..panel_right).contains(&pos.x)
-            && (48.0 * dpi..228.0 * dpi).contains(&pos.y)
+            && (58.0 * dpi..238.0 * dpi).contains(&pos.y)
         {
             return Some(Hit::NotificationPanel);
         }
@@ -312,7 +313,7 @@ impl Titlebar {
         if !(NAV_TOP..NAV_TOP + NAV_HEIGHT).contains(&(pos.y / dpi)) {
             return None;
         }
-        let (rects, nav_width) = tabs(self.selected);
+        let (rects, nav_width) = tabs();
         let x = (pos.x - width * 0.5) / dpi + f64::from(nav_width) * 0.5;
         rects
             .into_iter()
@@ -328,6 +329,18 @@ impl Titlebar {
         self.selected == 1
     }
 
+    pub fn on_comparador(&self) -> bool {
+        self.selected == 2
+    }
+
+    pub fn on_gestor(&self) -> bool {
+        self.selected == 3
+    }
+
+    pub fn on_servidores(&self) -> bool {
+        self.selected == 4
+    }
+
     pub fn select(&mut self, index: usize, now: Instant) {
         if self.selected == index {
             return;
@@ -341,7 +354,7 @@ impl Titlebar {
         }
         self.selected = index;
         self.glider
-            .select(glider_rect(tabs(index).0[index]), now, self.reduced_motion);
+            .select(glider_rect(tabs().0[index]), now, self.reduced_motion);
         self.retarget(now);
     }
 
@@ -445,6 +458,11 @@ impl Titlebar {
                 .is_some_and(|picker| picker.animating(now))
     }
 
+    /// Continuous border animations on the titlebar and bottom dock.
+    pub fn decor_animated(&self) -> bool {
+        !self.reduced_motion
+    }
+
     fn update_clock(&mut self, now: Instant, hold: bool) {
         if hold {
             self.pause();
@@ -472,6 +490,10 @@ impl Titlebar {
         self.last_draw + self.frame
     }
 
+    pub fn last_draw(&self) -> Instant {
+        self.last_draw
+    }
+
     pub fn uniforms(
         &mut self,
         params: &mut crate::gpu::Params,
@@ -497,12 +519,17 @@ impl Titlebar {
             f32::from(windowed),
             notification,
         ];
-        let (rects, total) = tabs(self.selected);
+        let (rects, total) = tabs();
         let [x, width] = self.glider.sample(now);
         params.title_nav = [x, width, total, self.selected as f32];
         for (i, [left, width]) in rects.into_iter().enumerate() {
             let [motion, scale] = self.icons[i].sample(now, 0.32, ICON_EASE);
-            params.title_tabs[i] = [left, width, motion, scale];
+            let center_shift = if i == self.selected {
+                0.0
+            } else {
+                (TAB_WIDTHS[1][i] - TAB_WIDTHS[0][i]) * 0.5
+            };
+            params.title_tabs[i] = [left + center_shift, width, motion, scale];
             params.title_tints[i / 4][i % 4] = self.labels[i].sample(now, 0.2, CSS_EASE)[0];
             params.title_glows[i / 4][i % 4] = self.glows[i].sample(now, 0.3, CSS_EASE)[0];
             params.title_opacity[i / 4][i % 4] =
@@ -592,6 +619,14 @@ unsafe extern "system" fn hit_test(
 ) -> LRESULT {
     if message == WM_NCDESTROY {
         let _ = unsafe { RemoveWindowSubclass(hwnd, Some(hit_test), id) };
+    } else if message == WM_SYSCOMMAND {
+        let cmd = (wparam.0 & 0xFFF0) as u32;
+        if cmd == SC_MOVE
+            || cmd == SC_SIZE
+            || (cmd == SC_RESTORE && !unsafe { IsIconic(hwnd) }.as_bool())
+        {
+            return LRESULT(0);
+        }
     } else if message == WM_NCHITTEST
         && let Some(hit) = client_hit(hwnd, lparam, modal != 0)
     {
@@ -600,57 +635,41 @@ unsafe extern "system" fn hit_test(
     unsafe { DefSubclassProc(hwnd, message, wparam, lparam) }
 }
 
-fn client_hit(hwnd: HWND, lparam: LPARAM, modal: bool) -> Option<u32> {
+fn client_hit(hwnd: HWND, lparam: LPARAM, _modal: bool) -> Option<u32> {
     let mut p = POINT {
         x: lparam.0 as i16 as i32,
         y: (lparam.0 >> 16) as i16 as i32,
     };
     let mut client = RECT::default();
-    let dpi = unsafe { GetDpiForWindow(hwnd) };
-    if dpi == 0
-        || !unsafe { ScreenToClient(hwnd, &mut p) }.as_bool()
+    if !unsafe { ScreenToClient(hwnd, &mut p) }.as_bool()
         || unsafe { GetClientRect(hwnd, &mut client) }.is_err()
         || !(0..client.right).contains(&p.x)
         || !(0..client.bottom).contains(&p.y)
     {
         return None;
     }
-    if !unsafe { IsZoomed(hwnd) }.as_bool() {
-        let (x, y) = unsafe {
-            let padding = GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
-            (
-                GetSystemMetricsForDpi(SM_CXSIZEFRAME, dpi) + padding,
-                GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi) + padding,
-            )
-        };
-        let side = match (p.x < x, p.x >= client.right - x) {
-            (true, _) => [HTTOPLEFT, HTLEFT, HTBOTTOMLEFT],
-            (_, true) => [HTTOPRIGHT, HTRIGHT, HTBOTTOMRIGHT],
-            _ => [HTTOP, HTCLIENT, HTBOTTOM],
-        };
-        let row = if p.y < y {
-            0
-        } else if p.y >= client.bottom - y {
-            2
-        } else {
-            1
-        };
-        if side[row] != HTCLIENT {
-            return Some(side[row]);
+    // Never return HTCAPTION or resize edges so dragging/double-clicking the
+    // titlebar or edges cannot restore the launcher out of maximized mode.
+    Some(HTCLIENT)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nav_bar_length_and_tab_slots_are_invariant() {
+        let (rects, total) = tabs();
+        let expected_total: f32 = TAB_WIDTHS[1].iter().sum::<f32>() + 4.0 * 4.0;
+        assert!((total - expected_total).abs() < 1e-4);
+
+        let now = Instant::now();
+        let mut bar = Titlebar::new(now);
+        for i in 0..5 {
+            bar.select(i, now);
+            let settled = bar.glider.sample(now + Duration::from_secs(2));
+            assert_eq!(settled, glider_rect(rects[i]));
+            assert!(TAB_WIDTHS[1][i] >= TAB_WIDTHS[0][i]);
         }
-    }
-    if modal {
-        return Some(HTCLIENT);
-    }
-    let scale = f64::from(dpi) / 96.0;
-    let point = PhysicalPosition::new(f64::from(p.x) + 0.5, f64::from(p.y) + 0.5);
-    let width = f64::from(client.right);
-    let nav = point.y >= NAV_TOP * scale
-        && (point.x - width * 0.5).abs() < f64::from(tabs(3).1) * scale * 0.5;
-    if point.y < HEIGHT * scale && !nav && Control::at(point, width, scale).is_none() {
-        // Let Windows handle dragging, snap, and double click to maximize.
-        Some(HTCAPTION)
-    } else {
-        Some(HTCLIENT)
     }
 }

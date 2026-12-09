@@ -1,5 +1,5 @@
 use super::{
-    Area, ClockOcclusion, Drag, Hit, Side, Style, Widgets, format_button, handle, menu_choices, menu_rect,
+    Area, ClockOcclusion, Drag, Side, Style, Widgets, format_button, handle,
     news_bounds, news_max_scroll, news_refresh, rect, shortcut_rect, shortcuts,
 };
 use crate::home::{CollectionArt, Home};
@@ -15,6 +15,7 @@ const TEAL: Color = Color::from_rgb(0, 245, 212);
 const MUTED: Color = Color::from_rgb(170, 160, 199);
 const FONT: &str = "Silkscreen";
 const MINECRAFT_FONT: &str = "Minecraftia";
+const IOS_FONT: &str = "Inter";
 
 impl Widgets {
     pub fn paint_home_clock(
@@ -22,7 +23,7 @@ impl Widgets {
         painter: &Painter,
         window: &Window,
         now: Instant,
-        show_menu: bool,
+        interactive: bool,
         occlusion: ClockOcclusion,
     ) {
         let area = Area::from_window(window);
@@ -30,21 +31,13 @@ impl Widgets {
             return;
         }
         let stage = painter.with_clip_rect(area.stage);
-        if let Some(r) = self.clock(area, now) {
+        if (!interactive || !self.clock_front(now)) && let Some(r) = self.clock(area, now) {
             let bounds = r.expand(24. * r.width() / self.settings.style.size().x);
             occlusion.clips(stage.clip_rect(), bounds, area.dpi, |clip| {
                 let mut clock = stage.with_clip_rect(clip);
                 clock.multiply_opacity(occlusion.opacity());
-                self.paint_clock(&clock, r);
+                self.paint_clock(&clock, r, now);
             });
-        }
-        if show_menu && let Some(menu) = self.menu {
-            let r = menu_rect(area, menu);
-            frame(&stage, r, 1.);
-            for (cell, hit, label) in menu_choices(r) {
-                let selected = hit == Hit::Style(self.settings.style);
-                button(&stage, cell, label, selected, self.cursor, 1.);
-            }
         }
     }
 
@@ -77,12 +70,9 @@ impl Widgets {
                 r.left() + 1.
             };
             let drop_target = moving && self.cursor.is_some_and(|cursor| r.contains(cursor));
-            let edge = if drop_target {
-                Stroke::new(2., TEAL.gamma_multiply(0.65 * opacity))
-            } else {
-                Stroke::new(1.5, PURPLE.gamma_multiply(0.55 * opacity))
-            };
-            p.line_segment([pos2(x, r.top()), pos2(x, r.bottom())], edge);
+            if drop_target {
+                p.line_segment([pos2(x, r.top()), pos2(x, r.bottom())], Stroke::new(2., TEAL.gamma_multiply(0.65 * opacity)));
+            }
             self.paint_panel(
                 &p,
                 self.content(area, side, now),
@@ -92,6 +82,30 @@ impl Widgets {
                 opacity,
                 now,
             );
+        }
+    }
+
+    pub fn paint_front_clock(
+        &self,
+        painter: &Painter,
+        window: &Window,
+        now: Instant,
+        opacity: f32,
+    ) {
+        let area = Area::from_window(window);
+        if self.clock_front(now) && let Some(r) = self.clock(area, now) {
+            let mut p = painter.with_clip_rect(area.stage);
+            p.multiply_opacity(opacity);
+            self.paint_clock(&p, r, now);
+        }
+    }
+
+    pub fn paint_clock_menu(&self, painter: &Painter, window: &Window, now: Instant) {
+        if let Some(menu) = &self.menu {
+            let area = Area::from_window(window);
+            if area.stage.is_positive() {
+                menu.paint(self, &painter.with_clip_rect(area.stage), area, now);
+            }
         }
     }
 
@@ -164,12 +178,6 @@ impl Widgets {
                 };
                 let y = body.top() + i as f32 * 61.;
                 let dot = pos2(body.left() + 11., y + 14.);
-                if i + 1 < rows {
-                    p.line_segment(
-                        [dot + vec2(0., 8.), dot + vec2(0., 56.)],
-                        Stroke::new(2., PURPLE.gamma_multiply(a * 0.25)),
-                    );
-                }
                 p.circle_filled(dot, 8., tint.gamma_multiply(a * 0.14));
                 p.circle_filled(dot, 5., tint.gamma_multiply(a));
                 let card = rect(body.left() + 25., y, body.width() - 29., 52.);
@@ -231,7 +239,7 @@ impl Widgets {
                 } else {
                     Color::from_rgb(10, 16, 39).gamma_multiply(a)
                 },
-                Stroke::new(1.5, SKY.gamma_multiply(a * if hot { 1. } else { 0.32 })),
+                Stroke::NONE,
                 StrokeKind::Inside,
             );
             glyph(
@@ -310,16 +318,17 @@ impl Widgets {
         );
     }
 
-    fn paint_clock(&self, p: &Painter, r: Rect) {
+    fn paint_clock(&self, p: &Painter, r: Rect, now: Instant) {
         let style = self.settings.style;
         let s = r.width() / style.size().x;
         let t = self.time;
-        let hour = if self.settings.clock_24h || style == Style::Minecraft {
+        let en = self.lang == crate::i18n::Lang::En;
+        let hour = if self.settings.clock_24h {
             t.wHour
         } else {
             (t.wHour + 11) % 12 + 1
         };
-        let am = if self.settings.clock_24h {
+        let am = if self.settings.clock_24h || !self.show_ampm {
             ""
         } else if t.wHour < 12 {
             "AM"
@@ -329,34 +338,51 @@ impl Widgets {
         let hour_text = format!("{hour:02}");
         let minute = format!("{:02}", t.wMinute);
         let time = format!("{hour_text}:{minute}");
-        let weekday = [
-            "Domingo",
-            "Lunes",
-            "Martes",
-            "Miércoles",
-            "Jueves",
-            "Viernes",
-            "Sábado",
-        ][usize::from(t.wDayOfWeek.min(6))];
-        let month_name = [
-            "Enero",
-            "Febrero",
-            "Marzo",
-            "Abril",
-            "Mayo",
-            "Junio",
-            "Julio",
-            "Agosto",
-            "Septiembre",
-            "Octubre",
-            "Noviembre",
-            "Diciembre",
-        ][usize::from(t.wMonth.clamp(1, 12) - 1)];
+        let weekday = if en {
+            ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
+                [usize::from(t.wDayOfWeek.min(6))]
+        } else {
+            ["Domingo", "Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado"]
+                [usize::from(t.wDayOfWeek.min(6))]
+        };
+        let month_name = if en {
+            [
+                "January", "February", "March", "April", "May", "June",
+                "July", "August", "September", "October", "November", "December",
+            ][usize::from(t.wMonth.clamp(1, 12) - 1)]
+        } else {
+            [
+                "Enero", "Febrero", "Marzo", "Abril", "Mayo", "Junio",
+                "Julio", "Agosto", "Septiembre", "Octubre", "Noviembre", "Diciembre",
+            ][usize::from(t.wMonth.clamp(1, 12) - 1)]
+        };
         let month = month_name.to_ascii_lowercase();
-        let date = format!("{weekday}, {} de {month}", t.wDay);
-        let day_short =
-            ["DOM", "LUN", "MAR", "MIÉ", "JUE", "VIE", "SÁB"][usize::from(t.wDayOfWeek.min(6))];
-        let short = format!("{day_short}, {} {} {}", t.wDay, &month[..3], t.wYear).to_uppercase();
+        let custom_date = self
+            .date_override
+            .map(|fmt| fmt.format(t.wYear, t.wMonth, t.wDay, t.wDayOfWeek, self.lang));
+        let date = custom_date.clone().unwrap_or_else(|| {
+            if en {
+                format!("{weekday}, {month_name} {}", t.wDay)
+            } else {
+                format!("{weekday}, {} de {month}", t.wDay)
+            }
+        });
+        let day_short = if en {
+            ["SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"][usize::from(t.wDayOfWeek.min(6))]
+        } else {
+            ["DOM", "LUN", "MAR", "MIÉ", "JUE", "VIE", "SÁB"][usize::from(t.wDayOfWeek.min(6))]
+        };
+        let short = custom_date
+            .clone()
+            .map(|d| d.to_uppercase())
+            .unwrap_or_else(|| format!("{day_short}, {} {} {}", t.wDay, &month[..3], t.wYear).to_uppercase());
+        let mc_date = custom_date
+            .clone()
+            .unwrap_or_else(|| format!("{month_name} {}, {}", t.wDay, t.wYear));
+        let mond_date = custom_date
+            .clone()
+            .map(|d| d.to_uppercase())
+            .unwrap_or_else(|| format!("{} {} {}", t.wDay, month.to_uppercase(), t.wYear));
         let center = |y| pos2(r.center().x, r.top() + y * s);
         let front = |text: &str, y, size, color| {
             clock_text(
@@ -477,63 +503,103 @@ impl Widgets {
                 );
             }
             Style::Minecraft => {
-                minecraft_line(p, center(84.), &time, 78. * s, 2. * s, Color::WHITE);
-                minecraft_line(
-                    p,
-                    center(109.),
-                    &format!("{month_name} {}, {}", t.wDay, t.wYear),
-                    17. * s,
-                    s,
-                    Color::from_white_alpha(242),
-                );
+                let line = if am.is_empty() {
+                    time.clone()
+                } else {
+                    format!("{time} {am}")
+                };
+                minecraft_line(p, center(84.), &line, 78. * s, 2. * s, Color::WHITE);
+                if !mc_date.is_empty() {
+                    minecraft_line(
+                        p,
+                        center(109.),
+                        &mc_date,
+                        17. * s,
+                        s,
+                        Color::from_white_alpha(242),
+                    );
+                }
             }
             Style::Ios => {
-                front(&date, 24., 17., Color::WHITE);
-                front(&format!("{hour}:{minute}"), 77., 88., Color::WHITE);
+                // iOS lock screen: semibold date above a large, tightly tracked time
+                if !date.is_empty() {
+                    ios_text(p, center(24.), &date, 17. * s, -0.2 * s, Color::from_white_alpha(235));
+                }
+                let line = if am.is_empty() {
+                    format!("{hour}:{minute}")
+                } else {
+                    format!("{hour}:{minute} {am}")
+                };
+                ios_text(p, center(77.), &line, 88. * s, -3. * s, Color::WHITE);
             }
             Style::PixelG => {
                 front(&hour_text, 45., 81., Color::from_rgb(234, 211, 255));
                 front(&minute, 110., 81., Color::from_rgb(242, 157, 207));
-                front(&short, 165., 13., Color::WHITE);
+                if !short.is_empty() {
+                    front(&short, 165., 13., Color::WHITE);
+                }
             }
             Style::OneUi => {
                 front(&time, 50., 77., Color::WHITE);
-                front(&format!("{date} {am}"), 100., 16., Color::WHITE);
+                let sub = match (date.is_empty(), am.is_empty()) {
+                    (true, true) => String::new(),
+                    (true, false) => am.to_owned(),
+                    (false, true) => date.clone(),
+                    (false, false) => format!("{date} {am}"),
+                };
+                if !sub.is_empty() {
+                    front(&sub, 100., 16., Color::WHITE);
+                }
             }
             Style::Mond => {
                 front(&weekday.to_uppercase(), 49., 39., Color::WHITE);
-                front(
-                    &format!("{} {} {}", t.wDay, month.to_uppercase(), t.wYear),
-                    87.,
-                    16.,
-                    Color::WHITE,
-                );
-                front(&format!("— {time} {am} —"), 114., 17., Color::WHITE);
+                if !mond_date.is_empty() {
+                    front(&mond_date, 87., 16., Color::WHITE);
+                }
+                let tline = if am.is_empty() {
+                    format!("— {time} —")
+                } else {
+                    format!("— {time} {am} —")
+                };
+                front(&tline, 114., 17., Color::WHITE);
             }
             Style::Words => {
                 let h = (t.wHour + 11) % 12 + 1;
                 let m = t.wMinute;
-                front(
-                    if h == 1 { "es la" } else { "son las" },
-                    31.,
-                    20.,
-                    Color::WHITE,
-                );
-                front(
-                    if h == 1 { "una" } else { number(h) },
-                    72.,
-                    56.,
-                    Color::from_rgb(242, 157, 207),
-                );
-                let tail = match m {
-                    0 => "en punto".into(),
-                    15 => "y cuarto".into(),
-                    30 => "y media".into(),
-                    1..=29 => format!("y {}", number(m)),
-                    _ if m % 10 == 0 => format!("y {}", number(m)),
-                    _ => format!("y {} y {}", number(m - m % 10), number(m % 10)),
-                };
-                front(&tail, 119., 17., Color::WHITE);
+                if en {
+                    front("it's", 31., 20., Color::WHITE);
+                    front(&en_number(h), 72., 56., Color::from_rgb(242, 157, 207));
+                    let tail = if m == 0 {
+                        "o'clock".into()
+                    } else if m < 10 {
+                        format!("oh {}", en_number(m))
+                    } else {
+                        en_number(m)
+                    };
+                    front(&tail, 119., 17., Color::WHITE);
+                } else {
+                    front(
+                        if h == 1 { "es la" } else { "son las" },
+                        31.,
+                        20.,
+                        Color::WHITE,
+                    );
+                    front(
+                        if h == 1 { "una" } else { number(h) },
+                        72.,
+                        56.,
+                        Color::from_rgb(242, 157, 207),
+                    );
+                    let tail = match m {
+                        0 => "en punto".into(),
+                        15 => "y cuarto".into(),
+                        30 => "y media".into(),
+                        1..=29 => format!("y {}", number(m)),
+                        _ if m % 10 == 0 => format!("y {}", number(m)),
+                        _ => format!("y {} y {}", number(m - m % 10), number(m % 10)),
+                    };
+                    front(&tail, 119., 17., Color::WHITE);
+                }
             }
             Style::Ring => {
                 let radius = 78. * s;
@@ -556,9 +622,10 @@ impl Widgets {
                 front(&short, 115., 12., Color::WHITE);
             }
         }
-        let drag = self.drag.is_some();
-        if self.settings.docked_side.is_none()
-            && (drag || self.cursor.is_some_and(|p| r.expand(5.).contains(p)))
+        // the resize handle only after a click on the clock (2.5 s), never on a plain hover
+        let drag = matches!(self.drag, Some(super::Drag::Resize { .. }));
+        if self.settings.docked_side.or(self.stowed_clock).is_none()
+            && self.clock_flight.is_none() && self.handle_shown(now)
         {
             let h = handle(r);
             let color = if drag || self.cursor.is_some_and(|p| h.contains(p)) {
@@ -594,6 +661,10 @@ pub fn add_font(fonts: &mut egui::FontDefinitions) {
             MINECRAFT_FONT,
             include_bytes!("../home/minecraftia.ttf").as_slice(),
         ),
+        (
+            IOS_FONT,
+            include_bytes!("../home/inter-semibold.ttf").as_slice(),
+        ),
     ] {
         fonts.font_data.insert(
             name.into(),
@@ -623,6 +694,25 @@ fn minecraft_line(p: &Painter, baseline: Pos2, text: &str, size: f32, spacing: f
         let x = baseline.x - (galley.size().x + spacing) * 0.5;
         p.galley(pos2(x, baseline.y - glyph.pos.y), galley, color);
     }
+}
+
+/// Inter SemiBold with tight tracking, centered on `center`, with a soft shadow.
+fn ios_text(p: &Painter, center: Pos2, text: &str, size: f32, spacing: f32, color: Color) {
+    let mut job = egui::text::LayoutJob::default();
+    job.append(
+        text,
+        0.,
+        egui::TextFormat {
+            font_id: FontId::new(size, FontFamily::Name(IOS_FONT.into())),
+            extra_letter_spacing: spacing,
+            color,
+            ..Default::default()
+        },
+    );
+    let galley = p.layout_job(job);
+    let pos = center - galley.size() * 0.5;
+    p.galley_with_override_text_color(pos + vec2(0., 1.5), galley.clone(), Color::from_black_alpha(90));
+    p.galley(pos, galley, color);
 }
 
 fn clock_text(
@@ -694,16 +784,6 @@ fn label(p: &Painter, pos: Pos2, align: Align2, text: &str, size: f32, color: Co
     p.text(pos, align, text, FontId::proportional(size), color);
 }
 
-fn frame(p: &Painter, r: Rect, a: f32) {
-    p.rect(
-        r,
-        10,
-        Color::from_rgba_unmultiplied(18, 12, 34, 242).gamma_multiply(a),
-        Stroke::new(1., PURPLE.gamma_multiply(0.47 * a)),
-        StrokeKind::Inside,
-    );
-}
-
 const SKY: Color = Color::from_rgb(56, 189, 248);
 const STEEL: Color = Color::from_rgb(148, 163, 184);
 const PALE: Color = Color::from_rgb(203, 213, 225);
@@ -768,10 +848,7 @@ fn panel_item(p: &Painter, r: Rect, cursor: Option<Pos2>, a: f32) {
             Color::from_rgb(15, 10, 33)
         }
         .gamma_multiply(a),
-        Stroke::new(
-            1.,
-            PURPLE.gamma_multiply(if hot { 0.5 * a } else { 0.22 * a }),
-        ),
+        Stroke::NONE,
         StrokeKind::Inside,
     );
 }
@@ -802,7 +879,7 @@ fn pill_button(
         r,
         8.,
         tint.gamma_multiply(a * if hot { 0.26 } else { 0.13 }),
-        Stroke::new(1., tint.gamma_multiply(a * if hot { 0.7 } else { 0.35 })),
+        Stroke::NONE,
         StrokeKind::Inside,
     );
     let color = if hot { Color::WHITE } else { tint }.gamma_multiply(a);
@@ -899,31 +976,22 @@ fn glyph(p: &Painter, icon: usize, at: Pos2, size: f32, c: Color) {
     }
 }
 
-fn button(p: &Painter, r: Rect, text: &str, selected: bool, cursor: Option<Pos2>, a: f32) {
-    if !r.is_positive() {
-        return;
-    }
-    let hover = cursor.is_some_and(|pos| r.contains(pos));
-    let color = if selected {
-        TEAL
-    } else if hover {
-        PURPLE
+fn en_number(n: u16) -> String {
+    const LOW: [&str; 20] = [
+        "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine",
+        "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen",
+        "eighteen", "nineteen",
+    ];
+    const TENS: [&str; 6] = ["", "", "twenty", "thirty", "forty", "fifty"];
+    if n < 20 {
+        LOW[usize::from(n)].to_owned()
     } else {
-        MUTED
-    };
-    p.rect(
-        r,
-        6,
-        color.gamma_multiply(0.11 * a),
-        Stroke::new(1., color.gamma_multiply(0.35 * a)),
-        StrokeKind::Inside,
-    );
-    label(
-        &p.with_clip_rect(r.shrink2(vec2(6., 0.))),
-        pos2(r.left() + 8., r.center().y),
-        Align2::LEFT_CENTER,
-        text,
-        12.,
-        if selected { TEAL } else { Color::WHITE }.gamma_multiply(a),
-    );
+        let ten = TENS[usize::from((n / 10).min(5))];
+        let rem = n % 10;
+        if rem == 0 {
+            ten.to_owned()
+        } else {
+            format!("{ten}-{}", LOW[usize::from(rem)])
+        }
+    }
 }

@@ -26,6 +26,7 @@ struct Profile {
     png: Vec<u8>,
     hash: String,
     slim: bool,
+    cape: Option<(Vec<u8>, String)>,
 }
 
 pub struct SkinServer {
@@ -104,26 +105,41 @@ fn server() -> Result<Arc<SkinServer>, String> {
     Ok(srv)
 }
 
-/// Registers (or updates) the skin of an offline player and returns the URL to hand to
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::Digest;
+    sha2::Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{:02x}", b))
+        .collect()
+}
+
+/// Registers (or updates) the skin and optional cape of an offline player and returns the URL to hand to
 /// authlib-injector.
-pub fn register(name: &str, uuid: &str, png: Vec<u8>, slim: bool) -> Result<String, String> {
+pub fn register(
+    name: &str,
+    uuid: &str,
+    png: Vec<u8>,
+    slim: bool,
+    cape: Option<Vec<u8>>,
+) -> Result<String, String> {
     if png.len() < 8 || &png[..8] != b"\x89PNG\r\n\x1a\n" {
         return Err("La skin no es una imagen PNG válida".to_string());
     }
     let srv = server()?;
-    let hash = {
-        use sha2::Digest;
-        sha2::Sha256::digest(&png)
-            .iter()
-            .map(|b| format!("{:02x}", b))
-            .collect::<String>()
-    };
+    let hash = sha256_hex(&png);
+    let cape = cape
+        .filter(|c| c.len() >= 8 && &c[..8] == b"\x89PNG\r\n\x1a\n")
+        .map(|c| {
+            let h = sha256_hex(&c);
+            (c, h)
+        });
     let profile = Profile {
         name: name.to_string(),
         uuid: uuid.to_string(),
         png,
         hash,
         slim,
+        cape,
     };
     srv.profiles
         .lock()
@@ -152,11 +168,19 @@ impl SkinServer {
         if p.slim {
             skin["metadata"] = json!({ "model": "slim" });
         }
+        let mut map = serde_json::Map::new();
+        map.insert("SKIN".into(), skin);
+        if let Some((_, cape_hash)) = &p.cape {
+            map.insert(
+                "CAPE".into(),
+                json!({ "url": format!("http://127.0.0.1:{}/textures/{}", self.port, cape_hash) }),
+            );
+        }
         let textures = json!({
             "timestamp": now_ms() as u64,
             "profileId": p.uuid,
             "profileName": p.name,
-            "textures": { "SKIN": skin },
+            "textures": map,
         });
         let value = B64.encode(serde_json::to_vec(&textures).unwrap_or_default());
         let mut prop = json!({ "name": "textures", "value": value });
@@ -246,11 +270,19 @@ impl SkinServer {
             }
             ("GET", p) if p.starts_with("/textures/") => {
                 let hash = &p["/textures/".len()..];
-                let png = self
-                    .profiles
-                    .lock()
-                    .ok()
-                    .and_then(|m| m.values().find(|x| x.hash == hash).map(|x| x.png.clone()));
+                let png = self.profiles.lock().ok().and_then(|m| {
+                    m.values().find_map(|x| {
+                        if x.hash == hash {
+                            Some(x.png.clone())
+                        } else if let Some((cape, cape_hash)) = &x.cape
+                            && cape_hash == hash
+                        {
+                            Some(cape.clone())
+                        } else {
+                            None
+                        }
+                    })
+                });
                 match png {
                     Some(bytes) => {
                         TEXTURE_HITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);

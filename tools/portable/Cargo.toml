@@ -1,0 +1,22 @@
+[package]
+name = "ika-portable"
+version = "1.6.1"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[[bin]]
+name = "ika-launcher"
+path = "src/main.rs"
+
+[build-dependencies]
+embed-resource = "3"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+

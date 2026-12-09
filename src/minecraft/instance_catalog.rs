@@ -4,7 +4,7 @@ use serde_json::Value;
 use std::{io::Read, path::Path, sync::LazyLock, time::Duration};
 
 pub(super) const PRISM: &str = "https://meta.prismlauncher.org/v1";
-pub(super) const MODRINTH: &str = "https://api.modrinth.com/v2";
+pub(crate) const MODRINTH: &str = "https://api.modrinth.com/v2";
 
 pub(super) fn agent() -> ureq::Agent {
     ureq::AgentBuilder::new()
@@ -270,10 +270,10 @@ fn unseal((data, pad): (&[u8], &[u8])) -> String {
 }
 
 /// CurseForge API base, sealed at build time.
-pub(super) static CURSEFORGE: LazyLock<String> = LazyLock::new(|| unseal(BASE));
+pub(crate) static CURSEFORGE: LazyLock<String> = LazyLock::new(|| unseal(BASE));
 
 /// CurseForge API key, sealed at build time from IKA_SEED (see build.rs).
-pub(super) fn cf_key() -> Result<String, String> {
+pub(crate) fn cf_key() -> Result<String, String> {
     let key = unseal(SEED);
     if key.is_empty() {
         return Err("Esta compilación no tiene acceso a CurseForge.".into());

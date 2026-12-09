@@ -3,9 +3,24 @@
 #include <audiopolicy.h>
 #include <mmdeviceapi.h>
 #include <wrl.h>
+#include <cwctype>
 #include <mutex>
 #include <vector>
 #include "frame_info.h"
+
+inline bool contains_ascii_ci(const wchar_t* haystack, const wchar_t* needle) {
+    if (!haystack || !needle || !*needle) return false;
+    for (const wchar_t* p = haystack; *p; ++p) {
+        const wchar_t* a = p;
+        const wchar_t* b = needle;
+        while (*a && *b && towlower(*a) == towlower(*b)) {
+            ++a;
+            ++b;
+        }
+        if (!*b) return true;
+    }
+    return false;
+}
 
 // Only control the isolated scene's own sessions. The installed Wallpaper
 // Engine and other applications are never changed.
@@ -30,6 +45,17 @@ public:
         DWORD process{};
         if (FAILED(control->QueryInterface(IID_PPV_ARGS(&session))) ||
             FAILED(session->GetProcessId(&process)) || process != pid) return S_OK;
+        GUID grouping{};
+        if (SUCCEEDED(control->GetGroupingParam(&grouping)) &&
+            IsEqualGUID(grouping, kIkaLoopbackSessionGuid)) {
+            return S_OK;
+        }
+        LPWSTR session_id = nullptr;
+        if (SUCCEEDED(session->GetSessionIdentifier(&session_id)) && session_id) {
+            const bool is_loopback = contains_ascii_ci(session_id, kIkaLoopbackSessionGuidHex);
+            CoTaskMemFree(session_id);
+            if (is_loopback) return S_OK;
+        }
         Microsoft::WRL::ComPtr<ISimpleAudioVolume> volume;
         if (SUCCEEDED(session.As(&volume))) {
             std::lock_guard guard(lock);
@@ -41,14 +67,22 @@ public:
 };
 
 class SceneAudio {
-    HANDLE enabled = open_bridge_event(L"IKA_WE_BRIDGE_AUDIO", SYNCHRONIZE);
-    HANDLE changed = open_bridge_event(L"IKA_WE_BRIDGE_AUDIO_WAKE", SYNCHRONIZE);
+    HANDLE enabled{};
+    HANDLE changed{};
     Microsoft::WRL::ComPtr<IAudioSessionManager2> manager;
     Microsoft::WRL::ComPtr<SceneSessions> sessions;
     bool apartment = false;
     bool registered = false;
 
 public:
+    SceneAudio()
+        : enabled(open_bridge_event(L"IKA_WE_BRIDGE_AUDIO", SYNCHRONIZE)),
+          changed(open_bridge_event(L"IKA_WE_BRIDGE_AUDIO_WAKE", SYNCHRONIZE)) {}
+
+    SceneAudio(const wchar_t* audio_name, const wchar_t* wake_name)
+        : enabled(open_named_event(audio_name, SYNCHRONIZE)),
+          changed(open_named_event(wake_name, SYNCHRONIZE)) {}
+
     HANDLE event() const { return changed; }
 
     void start(DWORD pid) {

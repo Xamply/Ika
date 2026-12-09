@@ -3,7 +3,7 @@ use std::collections::VecDeque;
 
 const DWELL: Duration = Duration::from_secs(2);
 const SLIDE: Duration = Duration::from_millis(580);
-const MAX_CACHED: usize = 4;
+const MAX_CACHED: usize = 32;
 
 #[derive(Default)]
 pub(super) struct Gallery {
@@ -12,7 +12,8 @@ pub(super) struct Gallery {
     picked: Option<usize>,
     slide: Option<Slide>,
     request: Option<String>,
-    decoded: Option<(String, Option<image::RgbaImage>)>,
+    motion: usize,
+    decoded: VecDeque<(String, Option<image::RgbaImage>)>,
     textures: VecDeque<(String, Option<TextureHandle>)>,
 }
 
@@ -29,6 +30,8 @@ pub(super) struct Frame {
     pub texture: Option<TextureHandle>,
     pub request: Option<String>,
     pub transition: Option<(TextureHandle, f32, f32)>,
+    pub zoom: f32,
+    pub pan: [f32; 2],
 }
 
 impl Gallery {
@@ -52,8 +55,12 @@ impl Gallery {
     pub fn receive(&mut self, url: String, image: Option<image::RgbaImage>) {
         if self.request.as_ref() == Some(&url) {
             self.request = None;
-            self.decoded = Some((url, image));
         }
+        self.decoded.push_back((url, image));
+    }
+
+    pub fn cached_full(&self, url: &str) -> Option<&TextureHandle> {
+        self.cached(url).and_then(Option::as_ref)
     }
 
     fn cached(&self, url: &str) -> Option<&Option<TextureHandle>> {
@@ -72,9 +79,10 @@ impl Gallery {
         animate: bool,
     ) -> Frame {
         let now = Instant::now();
-        if let Some((url, image)) = self.decoded.take()
-            && shots.contains(&url)
-        {
+        while let Some((url, image)) = self.decoded.pop_front() {
+            if !shots.contains(&url) {
+                continue;
+            }
             self.textures.retain(|(key, _)| *key != url);
             if self.textures.len() >= MAX_CACHED {
                 let current = shots.get(self.index);
@@ -151,6 +159,10 @@ impl Gallery {
                 self.index = target;
                 self.since = cycling.then_some(now);
                 self.picked = None;
+                let nanos = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.subsec_nanos() as usize);
+                self.motion = (self.motion.wrapping_add(1).wrapping_add(nanos)) % 8;
                 changed = true;
             } else if self.cached(&shots[target]).is_some() && manual.is_some() {
                 self.picked = None;
@@ -191,6 +203,32 @@ impl Gallery {
             let t = crate::titlebar::ease(time.clamp(0., 1.), [0.22, 1., 0.36, 1.]);
             (slide.previous.clone(), slide.direction, t)
         });
+        const MOTIONS: [(f32, f32, f32, f32); 8] = [
+            (1.01, 1.045, -0.006, -0.005), // slow zoom in + up-left
+            (1.045, 1.01, 0.006, 0.005),   // slow zoom out + down-right
+            (1.01, 1.04, 0.0, -0.007),     // slow zoom in + up
+            (1.04, 1.01, 0.0, 0.007),      // slow zoom out + down
+            (1.01, 1.04, -0.007, 0.0),     // slow zoom in + left
+            (1.04, 1.01, 0.007, 0.0),      // slow zoom out + right
+            (1.01, 1.045, 0.006, -0.005),  // slow zoom in + up-right
+            (1.045, 1.01, -0.006, 0.005),  // slow zoom out + down-left
+        ];
+        let (z_from, z_to, px_to, py_to) = MOTIONS[self.motion % MOTIONS.len()];
+        let kb = if !animate || self.slide.is_some() {
+            0.0
+        } else if let Some(since) = self.since {
+            let secs = (now - since).saturating_sub(SLIDE).as_secs_f32();
+            if secs <= 0.0 {
+                0.0
+            } else {
+                let raw = (secs / 5.5).clamp(0.0, 1.0);
+                raw * raw * (3.0 - 2.0 * raw)
+            }
+        } else {
+            0.0
+        };
+        let zoom = z_from + (z_to - z_from) * kb;
+        let pan = [px_to * kb, py_to * kb];
         Frame {
             index: self.index,
             changed,
@@ -198,6 +236,8 @@ impl Gallery {
             texture,
             request,
             transition,
+            zoom,
+            pan,
         }
     }
 }

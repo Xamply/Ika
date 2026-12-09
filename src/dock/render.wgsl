@@ -36,22 +36,41 @@ fn dock_wing(xy: vec2<f32>, dpi: f32) -> vec4<f32> {
     return ui;
 }
 
+// The side trays' fill: baked in the atlas as #080618 at 88 % (premultiplied 7,5,21,224); it is
+// replaced by an opaque gradient from #010313 at the top to #030924 at the bottom. Its
+// antialiased edge keeps the coverage. xy is in the left tray's canvas space.
+fn dock_is_tray_fill(px: vec4<f32>) -> bool {
+    if px.a <= 0.002 { return false; }
+    return all(abs(px.rgb / px.a - vec3(8.0, 6.0, 24.0) / 255.0) <= vec3(4.0 / 255.0));
+}
+
+fn dock_tray_fill(px: vec4<f32>, xy: vec2<f32>) -> vec4<f32> {
+    if xy.x < 250.0 || px.a <= 0.002 { return px; }
+    let rgb = px.rgb / px.a;
+    if any(abs(rgb - vec3(8.0, 6.0, 24.0) / 255.0) > vec3(4.0 / 255.0)) { return px; }
+    let k = clamp((xy.y - 237.0) / (308.0 - 237.0), 0.0, 1.0);
+    let fill = mix(vec3(1.0, 3.0, 19.0), vec3(3.0, 9.0, 36.0), k) / 255.0;
+    let cover = clamp(px.a / (224.0 / 255.0), 0.0, 1.0);
+    return vec4(fill * cover, cover);
+}
+
 fn dock_edges(below: vec4<f32>, xy: vec2<f32>) -> vec4<f32> {
     let alpha = dock_sprite(DOCK_EDGES, xy);
-    let x = xy.x - 24.0;
-    let tray = x - 230.0;
+    let tray = xy.x - 254.0;
     var ui = below;
-    if alpha.r > 0.0 {
-        ui = over(ui, dock_ramp(fract((x + p.dock_phase.y) / 2400.0), 2.0), alpha.r);
+    // Use max() rather than sum across overlapping half-contours so anti-aliased
+    // join pixels do not double-accumulate into a bright dot on rounded ends.
+    let card_edge = max(alpha.r, alpha.g);
+    if card_edge > 0.0 {
+        let card_angle = atan2((xy.y - 260.0) * 2.2, xy.x - 174.0) / 6.283185307;
+        let card_phase = fract(card_angle + p.dock_phase.y / 2400.0);
+        ui = over(ui, dock_ramp(card_phase, 0.0), card_edge);
     }
-    if alpha.g > 0.0 {
-        ui = over(ui, dock_ramp(fract((x + p.dock_phase.z) / 2400.0), 3.0), alpha.g);
-    }
-    if alpha.b > 0.0 {
-        ui = over(ui, dock_ramp(fract((tray + p.title_phase.y) / 2400.0), 4.0), alpha.b);
-    }
-    if alpha.a > 0.0 {
-        ui = over(ui, dock_ramp(fract((tray + p.dock_phase.w) / 2400.0), 5.0), alpha.a);
+    let tray_edge = max(alpha.b, alpha.a);
+    if tray_edge > 0.0 {
+        let tray_angle = atan2((xy.y - 271.0) * 2.4, tray - 154.0) / 6.283185307;
+        let tray_phase = fract(tray_angle + p.title_phase.y / 2400.0);
+        ui = over(ui, dock_ramp(tray_phase, 0.0), tray_edge);
     }
     return ui;
 }
@@ -305,9 +324,14 @@ fn draw_dock(pos: vec2<f32>) -> vec4<f32> {
             // The active card's cover and identity are drawn by the profile
             // layer. Only the adjacent tray is baked in this case.
             if p.dock_scale[1].w > 1.5 {
-                ui = dock_over(ui, dock_sprite(DOCK_LEFT_ACTIVE, xy));
+                // With an account the profile layer paints the card: keep only the tray of the
+                // guest sprite, with the same gradient fill as the right tray.
+                let tray = dock_tray_fill(dock_sprite(DOCK_LEFT, xy), xy);
+                if xy.x >= 250.0 && dock_is_tray_fill(dock_sprite(DOCK_LEFT, xy)) {
+                    ui = dock_over(ui, tray);
+                }
             } else {
-                ui = dock_over(ui, dock_sprite(DOCK_LEFT, xy));
+                ui = dock_over(ui, dock_tray_fill(dock_sprite(DOCK_LEFT, xy), xy));
             }
             ui = dock_edges(ui, xy);
             if xy.x >= 308.0 && xy.x < 520.0 && xy.y >= 237.0 {
@@ -316,9 +340,10 @@ fn draw_dock(pos: vec2<f32>) -> vec4<f32> {
             }
         } else if mirror < 577.0 {
             let right = vec2(2560.0 - mirror, xy.y);
-            ui = dock_over(ui, dock_sprite(DOCK_RIGHT, right));
+            ui = dock_over(ui, dock_tray_fill(dock_sprite(DOCK_RIGHT, right), vec2(mirror, xy.y)));
             let mask = dock_sprite(DOCK_WALLPAPER_MASK, right).a;
             if mask > 0.0 {
+                ui = theme_premul(ui);
                 let uv = 0.5 + (right - vec2(2386.0, 260.0)) / vec2(300.0, 96.0);
                 if p.dock_view.w >= 0.0 {
                     var picture = textureSampleLevel(dock_preview, smooth_sampler, uv, 0.0).rgb;
@@ -328,7 +353,10 @@ fn draw_dock(pos: vec2<f32>) -> vec4<f32> {
                     }
                     ui = over(ui, picture, mask);
                 }
-                ui = dock_over(ui, dock_sprite(DOCK_WALLPAPER_LABEL, right));
+                ui = dock_over(ui, theme_premul(dock_sprite(DOCK_WALLPAPER_LABEL, right)));
+                var edge_layer = dock_edges(vec4(0.0), vec2(mirror, xy.y));
+                ui = dock_over(ui, theme_premul(edge_layer));
+                return ui;
             }
             ui = dock_edges(ui, vec2(mirror, xy.y));
             if right.x > 2020.0 && right.x < 2252.0 && xy.y >= 237.0 {
@@ -337,8 +365,14 @@ fn draw_dock(pos: vec2<f32>) -> vec4<f32> {
             }
         }
     }
-    if p.dock_tip.w > 0.0 {
-        ui = dock_over(ui, dock_sprite(DOCK_TIPS[u32(p.dock_tip.z)], xy - p.dock_tip.xy) * p.dock_tip.w);
-    }
-    return ui;
+    return theme_premul(ui);
+}
+
+// Dock tooltips paint after egui's profile dock card so they are never clipped by it.
+@fragment
+fn dock_tip_overlay(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    if p.dock_tip.w <= 0.0 { return vec4(0.0); }
+    let xy = pos.xy / p.dock_view.z - vec2(0.0, p.dock_view.y - 340.0);
+    let ui = dock_sprite(DOCK_TIPS[u32(p.dock_tip.z)], xy - p.dock_tip.xy) * p.dock_tip.w;
+    return theme_premul(ui);
 }

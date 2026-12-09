@@ -16,6 +16,7 @@ pub struct Bridge<'a> {
     pub active: usize,
     pub fade: bool,
     pub prepare: bool,
+    pub retire_idle: bool,
 }
 
 #[derive(Default)]
@@ -107,7 +108,19 @@ impl Preview {
             redraw = true;
         }
         let Some(bridge) = bridge else { return redraw };
-        if bridge.prepare && !self.started && self.initial_attempt != Some(bridge.active) {
+        if bridge.retire_idle && !self.hovering {
+            if self.live.take().is_some() {
+                gpu.dock_preview.clear_remote();
+                self.dirty = true;
+            }
+            if self.requested.take().is_some() {
+                self.dirty = true;
+            }
+            self.deadline = None;
+            self.remaining = None;
+            self.initial_attempt = None;
+            self.started = false;
+        } else if bridge.prepare && !self.started && self.initial_attempt != Some(bridge.active) {
             // Prepare one frame while the dock is idle. The producer stays
             // parked until hover consumes it, so idle artwork never moves.
             if self.live.take().is_some() {

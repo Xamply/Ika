@@ -58,6 +58,7 @@ pub struct Specs {
     zoom_started: Option<Instant>,
     reduced_motion: bool,
     icons: Option<egui::TextureHandle>,
+    icons_theme: Option<crate::theme::ActiveTheme>,
     extent: Rect,
 }
 
@@ -88,7 +89,7 @@ pub fn ram(mb: u32) -> String {
 }
 
 /// "Java N", following WebView2's detectJavaDistribution.
-fn java(instance: &minecraft::Instance) -> String {
+pub(crate) fn java(instance: &minecraft::Instance) -> String {
     if let Some(v) = instance.java_version.as_deref().filter(|v| !v.is_empty()) {
         return if v.starts_with("Java") { v.into() } else { format!("Java {v}") };
     }
@@ -139,6 +140,7 @@ impl Specs {
             zoom_started: None,
             reduced_motion,
             icons: None,
+            icons_theme: None,
             extent: Rect::NOTHING,
         }
     }
@@ -195,16 +197,39 @@ impl Specs {
         true
     }
 
-    pub fn paint(&mut self, painter: &Painter, window: &Window, now: Instant) {
-        let icons = self
-            .icons
-            .get_or_insert_with(|| {
-                let image = image::load_from_memory(ICONS).expect("specs icons").to_rgba8();
-                let size = [image.width() as usize, image.height() as usize];
-                let color = egui::ColorImage::from_rgba_unmultiplied(size, image.as_raw());
-                painter.ctx().load_texture("specs-icons", color, egui::TextureOptions::LINEAR)
-            })
-            .id();
+    pub fn paint(
+        &mut self,
+        painter: &Painter,
+        window: &Window,
+        active_theme: crate::theme::ActiveTheme,
+        now: Instant,
+    ) {
+        if self.icons.is_none() || self.icons_theme != Some(active_theme) {
+            let mut image = image::load_from_memory(ICONS).expect("specs icons").to_rgba8();
+            if !active_theme.is_default() {
+                for px in image.pixels_mut() {
+                    if px[3] > 0 {
+                        let mapped = crate::theme::map_rgb([px[0], px[1], px[2]], active_theme);
+                        px[0] = mapped[0];
+                        px[1] = mapped[1];
+                        px[2] = mapped[2];
+                    }
+                }
+            }
+            let size = [image.width() as usize, image.height() as usize];
+            let color = egui::ColorImage::from_rgba_unmultiplied(size, image.as_raw());
+            if let Some(handle) = &mut self.icons {
+                handle.set(color, egui::TextureOptions::LINEAR);
+            } else {
+                self.icons = Some(painter.ctx().load_texture(
+                    "specs-icons",
+                    color,
+                    egui::TextureOptions::LINEAR,
+                ));
+            }
+            self.icons_theme = Some(active_theme);
+        }
+        let icons = self.icons.as_ref().expect("specs icons texture").id();
         let zoom = self.zoom_now(now);
         let fade = match &self.previous {
             Some((_, start)) => {

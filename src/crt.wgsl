@@ -88,3 +88,72 @@ fn tube_light(base: vec4<f32>, center: vec2<f32>, size: vec2<f32>, dpi: f32, rad
     }
     return color;
 }
+
+// Maps a screen position relative to the window center (logical px) back to
+// local window coordinates `[0..size]`. Returns `vec3(pt.x, pt.y, valid)`.
+fn tube_map_pt(center: vec2<f32>, size: vec2<f32>, layers: TubeLayers) -> vec3<f32> {
+    let sc = max(layers.panel.xy, vec2(0.0001));
+    let dy = layers.panel.w;
+    let tilt = layers.motion.x;
+    let rot = layers.motion.y;
+    if abs(tilt) > 0.0001 {
+        // perspective(1400px) rotateX(tilt) translateY(dy) scale(sc.x) with transform-origin: 50% 0
+        let sx = center.x;
+        let sy = center.y + size.y * 0.5;
+        let s = sin(tilt);
+        let c = cos(tilt);
+        let denom = c + sy * s / 1400.0;
+        if denom <= 0.05 { return vec3(0.0, 0.0, 0.0); }
+        let y1 = sy / denom;
+        let w = 1.0 - y1 * s / 1400.0;
+        let x1 = sx * w;
+        return vec3(x1 / sc.x + size.x * 0.5, (y1 - dy) / sc.x, 1.0);
+    }
+    if abs(rot) > 0.0001 {
+        let p0 = center - vec2(0.0, dy);
+        let c = cos(rot);
+        let s = sin(rot);
+        let r = vec2(p0.x * c + p0.y * s, -p0.x * s + p0.y * c);
+        return vec3(r / sc + size * 0.5, 1.0);
+    }
+    return vec3((center - vec2(0.0, dy)) / sc + size * 0.5, 1.0);
+}
+
+fn tube_half_edge(pt: vec2<f32>, a: vec2<f32>, b: vec2<f32>) -> f32 {
+    let e = b - a;
+    let len = length(e);
+    if len < 1e-4 { return -1e6; }
+    return dot(pt - a, vec2(e.y, -e.x)) / len;
+}
+
+// Smooth 1px anti-aliased clip-path coverage for Iris (circle) and Hexaflux/Gate (convex 6-vertex polygon).
+fn tube_clip_mask(pt: vec2<f32>, size: vec2<f32>, dpi: f32, layers: TubeLayers) -> f32 {
+    let kind = layers.motion.z;
+    if kind < 0.5 { return 1.0; }
+    let sc = max(min(layers.panel.x, layers.panel.y), 0.05);
+    let eff_dpi = dpi * sc;
+    if kind < 1.5 {
+        let r_frac = layers.motion.w;
+        if r_frac <= 0.0001 { return 0.0; }
+        let radius = r_frac * length(size) * 0.70710678;
+        let d = length(pt - size * 0.5) - radius;
+        return coverage(d, eff_dpi);
+    }
+    // Convex 6-vertex polygon padded by 1 physical pixel so outer animated border feathers never clip at full open.
+    let pad = 1.0 / max(dpi, 1.0);
+    let bmin = vec2(-pad);
+    let bsize = size + vec2(pad * 2.0);
+    let v0 = layers.poly[0].xy * bsize + bmin;
+    let v1 = layers.poly[0].zw * bsize + bmin;
+    let v2 = layers.poly[1].xy * bsize + bmin;
+    let v3 = layers.poly[1].zw * bsize + bmin;
+    let v4 = layers.poly[2].xy * bsize + bmin;
+    let v5 = layers.poly[2].zw * bsize + bmin;
+    var d = tube_half_edge(pt, v0, v1);
+    d = max(d, tube_half_edge(pt, v1, v2));
+    d = max(d, tube_half_edge(pt, v2, v3));
+    d = max(d, tube_half_edge(pt, v3, v4));
+    d = max(d, tube_half_edge(pt, v4, v5));
+    d = max(d, tube_half_edge(pt, v5, v0));
+    return coverage(d, eff_dpi);
+}

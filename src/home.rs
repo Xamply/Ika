@@ -247,6 +247,21 @@ impl CollectionArt {
             egui::pos2((x + ICON as f32 - 0.5) / w, (y + ICON as f32 - 0.5) / h),
         )
     }
+
+    pub fn cover_uv(self, index: usize, custom_cover: u32) -> egui::Rect {
+        let (x, y) = if custom_cover > 0 {
+            let c = custom_cover - 1;
+            ((c % 5 * 320) as f32, (CUSTOM_COVERS_Y + c / 5 * 192) as f32)
+        } else {
+            let c = (index % 40) as u32;
+            ((c % 5 * 320) as f32, (c / 5 * 192) as f32)
+        };
+        let [w, h] = self.size.map(|n| n as f32);
+        egui::Rect::from_min_max(
+            egui::pos2((x + 1.0) / w, (y + 1.0) / h),
+            egui::pos2((x + 319.0) / w, (y + 191.0) / h),
+        )
+    }
 }
 
 struct Card {
@@ -268,8 +283,15 @@ pub enum Game {
 
 #[allow(clippy::large_enum_variant)]
 enum Update {
-    Catalog(Vec<Card>, Option<RgbaImage>),
+    Catalog(u64, Vec<Card>, Option<RgbaImage>),
     Game(String, Game),
+}
+
+fn spawn_catalog(worker: Sender, seq: u64, icons: std::sync::Arc<BTreeMap<String, String>>) {
+    std::thread::spawn(move || {
+        let (cards, atlas) = make_catalog(minecraft::discover(), &icons);
+        worker.send(Update::Catalog(seq, cards, atlas));
+    });
 }
 
 #[derive(Clone)]
@@ -338,6 +360,32 @@ fn webview_icon(url: &str) -> Option<RgbaImage> {
         let _ = std::fs::write(&file, &bytes);
     }
     Some(icon)
+}
+
+/// The original bytes of a web icon picked in WebView2, from the native cache (downloaded and
+/// cached on first use, as webview_icon does).
+fn webview_icon_bytes(url: &str) -> Option<Vec<u8>> {
+    if !url.starts_with("https://") || url.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return None;
+    }
+    let cache = std::env::var_os("LOCALAPPDATA").map(PathBuf::from)?.join("IkaNative/instance-icons");
+    let name = format!("{:016x}", {
+        use std::hash::{Hash, Hasher};
+        let mut hash = std::collections::hash_map::DefaultHasher::new();
+        url.hash(&mut hash);
+        hash.finish()
+    });
+    let file = cache.join(name);
+    if let Ok(bytes) = std::fs::read(&file) {
+        return Some(bytes);
+    }
+    let response = ureq::AgentBuilder::new().timeout(std::time::Duration::from_secs(6)).build().get(url).call().ok()?;
+    let mut bytes = Vec::new();
+    io::Read::read_to_end(&mut io::Read::take(response.into_reader(), 4 * 1024 * 1024), &mut bytes).ok()?;
+    if std::fs::create_dir_all(&cache).is_ok() {
+        let _ = std::fs::write(&file, &bytes);
+    }
+    Some(bytes)
 }
 
 fn percent_decode(s: &str) -> Option<String> {
@@ -444,6 +492,188 @@ fn block_face(atlas: &RgbaImage, face: usize) -> RgbaImage {
     let cell = imageops::crop_imm(atlas, x, y, BLOCK_FACE_PX, BLOCK_FACE_PX).to_image();
     // Pixel art: keep the texels sharp, like the WebView2 `is-block-face` image.
     imageops::resize(&cell, ICON, ICON, imageops::FilterType::Nearest)
+}
+
+fn premultiply_rgba(img: &mut RgbaImage) {
+    for pixel in img.pixels_mut() {
+        let a = u16::from(pixel[3]);
+        for channel in &mut pixel.0[..3] {
+            *channel = ((u16::from(*channel) * a + 127) / 255) as u8;
+        }
+    }
+}
+
+/// Decodes the curated Minecraft block-face atlas once (`768x320`, 24 columns of 32x32 cells)
+/// and premultiplies alpha for GPU upload with nearest filtering.
+pub(crate) fn block_faces_atlas() -> Option<(RgbaImage, u32, u32)> {
+    let mut atlas = image::load_from_memory(BLOCK_FACES).ok()?.to_rgba8();
+    premultiply_rgba(&mut atlas);
+    Some((atlas, BLOCK_FACE_COLUMNS, BLOCK_FACE_PX))
+}
+
+pub(crate) enum CustomGridIcon {
+    Still(RgbaImage),
+    Anim {
+        sheet: RgbaImage,
+        cols: u32,
+        rows: u32,
+        delays: Vec<f32>,
+        total: f32,
+    },
+}
+
+const MAX_GIF_FRAMES: usize = 48;
+
+/// Picks at most `max_frames` evenly spaced indices and accumulates skipped delays into each kept
+/// frame so the overall animation duration stays accurate.
+fn subsample_gif_delays(raw_delays: &[f32], max_frames: usize) -> Vec<(usize, f32)> {
+    let n = raw_delays.len();
+    if n == 0 || max_frames == 0 {
+        return Vec::new();
+    }
+    if n <= max_frames {
+        return raw_delays.iter().copied().enumerate().collect();
+    }
+    let mut kept = Vec::with_capacity(max_frames);
+    for k in 0..max_frames {
+        let start = k * n / max_frames;
+        let end = ((k + 1) * n / max_frames).max(start + 1);
+        let delay_sum: f32 = raw_delays[start..end].iter().sum();
+        kept.push((start, delay_sum));
+    }
+    kept
+}
+
+/// Returns true if the instance has a custom icon URL or local icon file (otherwise it uses the
+/// shared block-face atlas).
+pub(crate) fn has_custom_grid_icon(
+    instance: &minecraft::Instance,
+    custom_icons: &BTreeMap<String, String>,
+) -> bool {
+    custom_icon_url(custom_icons, instance).is_some() || instance.icon_path.is_some()
+}
+
+fn read_custom_icon_bytes(
+    instance: &minecraft::Instance,
+    custom_icons: &BTreeMap<String, String>,
+) -> Option<Vec<u8>> {
+    custom_icon_url(custom_icons, instance)
+        .and_then(|url| {
+            if let Some(encoded) = url
+                .strip_prefix("http://asset.localhost/")
+                .or_else(|| url.strip_prefix("https://asset.localhost/"))
+            {
+                return std::fs::read(percent_decode(encoded)?).ok();
+            }
+            if url.starts_with("data:image/") {
+                use base64::Engine;
+                let (_, data) = url.split_once(";base64,")?;
+                return base64::engine::general_purpose::STANDARD.decode(data).ok();
+            }
+            webview_icon_bytes(url)
+        })
+        .or_else(|| instance.icon_path.as_deref().and_then(|p| std::fs::read(p).ok()))
+}
+
+/// Decodes a custom instance icon (still or animated GIF) once into a premultiplied `CustomGridIcon`.
+/// Returns `None` for instances without a custom icon (those sample the shared block-face atlas).
+pub(crate) fn instance_custom_grid_icon(
+    instance: &minecraft::Instance,
+    custom_icons: &BTreeMap<String, String>,
+    max_still: u32,
+    max_anim: u32,
+) -> Option<CustomGridIcon> {
+    let bytes = read_custom_icon_bytes(instance, custom_icons)?;
+    if bytes.starts_with(b"GIF8") && bytes.len() <= 16 * 1024 * 1024 {
+        use image::AnimationDecoder;
+        if let Ok(decoder) = image::codecs::gif::GifDecoder::new(io::Cursor::new(&bytes)) {
+            let mut raw_frames = Vec::new();
+            let mut raw_delays = Vec::new();
+            for frame in decoder.into_frames().take(240) {
+                let Ok(frame) = frame else {
+                    raw_frames.clear();
+                    break;
+                };
+                let (n, d) = frame.delay().numer_denom_ms();
+                let ms = if d == 0 { 100 } else { (n / d).max(20) };
+                raw_delays.push(ms as f32 / 1000.0);
+                raw_frames.push(frame.into_buffer());
+            }
+            if raw_frames.len() > 1 {
+                let kept = subsample_gif_delays(&raw_delays, MAX_GIF_FRAMES);
+                let count = kept.len() as u32;
+                let cols = (count as f32).sqrt().ceil() as u32;
+                let rows = count.div_ceil(cols);
+                let max_cell_w = 1024 / cols.max(1);
+                let max_cell_h = 1024 / rows.max(1);
+                let src_w = raw_frames[0].width();
+                let src_h = raw_frames[0].height();
+                let side = src_w.min(src_h).min(max_anim).min(max_cell_w).min(max_cell_h).max(1);
+                let mut sheet = RgbaImage::new(cols * side, rows * side);
+                let mut delays = Vec::with_capacity(kept.len());
+                for (slot, (idx, delay)) in kept.into_iter().enumerate() {
+                    let img = image::DynamicImage::ImageRgba8(std::mem::take(&mut raw_frames[idx]));
+                    let mut cell = img.resize_to_fill(side, side, imageops::FilterType::Triangle).to_rgba8();
+                    premultiply_rgba(&mut cell);
+                    let c = slot as u32 % cols;
+                    let r = slot as u32 / cols;
+                    imageops::replace(&mut sheet, &cell, i64::from(c * side), i64::from(r * side));
+                    delays.push(delay);
+                }
+                let total = delays.iter().sum::<f32>().max(0.02);
+                return Some(CustomGridIcon::Anim {
+                    sheet,
+                    cols,
+                    rows,
+                    delays,
+                    total,
+                });
+            }
+        }
+    }
+
+    let mut reader = ImageReader::new(io::Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(4096);
+    limits.max_image_height = Some(4096);
+    limits.max_alloc = Some(64 * 1024 * 1024);
+    reader.limits(limits);
+    let img = reader.decode().ok()?;
+    let side = img.width().min(img.height()).min(max_still).max(1);
+    let mut icon = img
+        .resize_to_fill(side, side, imageops::FilterType::Lanczos3)
+        .to_rgba8();
+    premultiply_rgba(&mut icon);
+    Some(CustomGridIcon::Still(icon))
+}
+
+/// The block face WebView2 assigns to each instance of the list (same order as the carousel).
+pub(crate) fn block_faces_for(instances: &[minecraft::Instance]) -> Vec<usize> {
+    webview_block_faces(
+        instances.iter().map(|i| if i.path.is_empty() { i.name.clone() } else { i.path.clone() }),
+        BLOCK_FACE_NAMES.lines().count(),
+    )
+}
+
+pub(crate) fn resolve_instance_icon_images(instances: &[minecraft::Instance]) -> Vec<Option<RgbaImage>> {
+    let atlas = image::load_from_memory(BLOCK_FACES).ok().map(|i| i.to_rgba8());
+    let face_count = BLOCK_FACE_NAMES.lines().count();
+    let assigned = webview_block_faces(
+        instances.iter().map(|i| if i.path.is_empty() { i.name.clone() } else { i.path.clone() }),
+        face_count,
+    );
+    instances
+        .iter()
+        .enumerate()
+        .map(|(i, inst)| {
+            inst.icon_path
+                .as_deref()
+                .and_then(|p| read_icon(Path::new(p)))
+                .or_else(|| atlas.as_ref().map(|a| block_face(a, assigned[i])))
+        })
+        .collect()
 }
 
 fn make_catalog(
@@ -560,7 +790,7 @@ impl HomeArea {
         Self::from_size(
             size.width as f32,
             size.height as f32,
-            window.scale_factor() as f32,
+            crate::ui_scale(window),
         )
     }
 
@@ -714,6 +944,7 @@ pub struct Home {
     notice: String,
     ready: bool,
     refreshing: bool,
+    catalog_seq: u64,
     slide: Option<(Instant, i32)>,
     phase_started: Instant,
     create_icon: titlebar::Transition<1>,
@@ -725,6 +956,11 @@ pub struct Home {
     nudge_target: Option<LayoutTarget>,
     reduced_motion: bool,
     active_filter: u8,
+    /// Path keys of Recientes (launched, newest last) and Favoritas, for the filter tabs.
+    recent_keys: Vec<String>,
+    favorite_keys: std::collections::HashSet<String>,
+    show_badges: bool,
+    card_tilt: bool,
     filter_glider: titlebar::Glider,
     /// Hover of Todas, Recientes, Favoritas and Buscar (may overshoot).
     toolbar_hover: titlebar::Transition<4>,
@@ -763,11 +999,8 @@ impl Home {
     pub fn new(wake: EventLoopProxy<()>, reduced_motion: bool) -> Self {
         let (tx, rx) = mpsc::channel();
         let tx = Sender { tx, wake };
-        let worker = tx.clone();
-        std::thread::spawn(move || {
-            let (cards, atlas) = make_catalog(minecraft::discover(), &BTreeMap::new());
-            worker.send(Update::Catalog(cards, atlas));
-        });
+        let icons = std::sync::Arc::new(BTreeMap::new());
+        spawn_catalog(tx.clone(), 1, icons.clone());
         let (settings_store, settings) = SettingsStore::open(Settings::path());
         let initial_zoom = settings.layout.carousel_scale;
         let now = Instant::now();
@@ -782,6 +1015,7 @@ impl Home {
             notice: String::new(),
             ready: false,
             refreshing: true,
+            catalog_seq: 1,
             slide: None,
             phase_started: now,
             create_icon: titlebar::Transition::new([0.0], now),
@@ -793,6 +1027,10 @@ impl Home {
             nudge_target: None,
             reduced_motion,
             active_filter: 0,
+            recent_keys: Vec::new(),
+            favorite_keys: Default::default(),
+            show_badges: true,
+            card_tilt: true,
             filter_glider: titlebar::Glider::new(filter_rect(0), now),
             toolbar_hover: titlebar::Transition::new([0.0; 4], now),
             search_reveal: titlebar::Transition::new([0.0], now),
@@ -808,10 +1046,30 @@ impl Home {
             search: String::new(),
             search_focus: false,
             view: Vec::new(),
-            custom_icons: Default::default(),
+            custom_icons: icons,
             tx,
             rx,
         }
+    }
+
+    fn apply_catalog(&mut self, seq: u64, mut cards: Vec<Card>) -> bool {
+        if seq != self.catalog_seq {
+            return false;
+        }
+        for card in &mut cards {
+            if let Some(old) = self.cards.iter_mut().find(|c| c.instance.path == card.instance.path) {
+                card.state = std::mem::replace(&mut old.state, Game::Idle);
+            }
+        }
+        self.selection = cards
+            .iter()
+            .position(|c| c.instance.path == self.settings.selected)
+            .unwrap_or(0);
+        self.cards = cards;
+        self.refilter();
+        self.ready = true;
+        self.refreshing = false;
+        true
     }
 
     pub fn poll(&mut self, gpu: &mut crate::gpu::Gpu) -> bool {
@@ -819,26 +1077,18 @@ impl Home {
         while let Ok(update) = self.rx.try_recv() {
             changed = true;
             match update {
-                Update::Catalog(mut cards, atlas) => {
-                    for card in &mut cards {
-                        if let Some(old) = self.cards.iter_mut().find(|c| c.instance.path == card.instance.path) {
-                            card.state = std::mem::replace(&mut old.state,Game::Idle);
-                        }
-                    }
-
-                    self.selection = cards
-                        .iter()
-                        .position(|c| c.instance.path == self.settings.selected)
-                        .unwrap_or(0);
-                    self.cards = cards;
-                    self.refilter();
-                    self.ready = true;
-                    self.refreshing = false;
-                    if let Some(atlas) = atlas {
+                Update::Catalog(seq, cards, atlas) => {
+                    if self.apply_catalog(seq, cards)
+                        && let Some(atlas) = atlas
+                    {
                         gpu.load_home_atlas(atlas);
                     }
                 }
                 Update::Game(path, state) => {
+                    // Recientes of the Gestor: instances actually launched from the launcher
+                    if matches!(state, Game::Loading(_)) {
+                        crate::gestor::record_launch(&path);
+                    }
                     if let Some(card) = self.cards.iter_mut().find(|c| c.instance.path == path) {
                         card.state = state;
                     }
@@ -856,12 +1106,8 @@ impl Home {
     }
     pub fn refresh_catalog(&mut self) {
         self.refreshing = true;
-        let worker = self.tx.clone();
-        let icons = self.custom_icons.clone();
-        std::thread::spawn(move || {
-            let (cards, atlas) = make_catalog(minecraft::discover(), &icons);
-            worker.send(Update::Catalog(cards, atlas));
-        });
+        self.catalog_seq += 1;
+        spawn_catalog(self.tx.clone(), self.catalog_seq, self.custom_icons.clone());
     }
 
     /// Applies the icons chosen in WebView2 once its profile has been read.
@@ -875,8 +1121,17 @@ impl Home {
         self.ready
     }
 
+    pub fn startup_ready(&self) -> bool {
+        self.ready && !self.refreshing
+    }
+
     pub fn catalog_loading(&self) -> bool {
         self.refreshing
+    }
+
+    /// The icons picked in WebView2 (shared with the desktop grid's sharp icons).
+    pub fn custom_icons(&self) -> std::sync::Arc<BTreeMap<String, String>> {
+        self.custom_icons.clone()
     }
 
     pub fn collection(&self) -> impl ExactSizeIterator<Item = &minecraft::Instance> {
@@ -885,6 +1140,10 @@ impl Home {
 
     pub fn collection_card(&self, index: usize) -> Option<(&minecraft::Instance, u32)> {
         self.cards.get(index).map(|card| (&card.instance, card.icon))
+    }
+
+    pub fn collection_card_full(&self, index: usize) -> Option<(&minecraft::Instance, u32, u32)> {
+        self.cards.get(index).map(|card| (&card.instance, card.icon, card.custom_cover))
     }
 
     pub fn select_after_refresh(&mut self, path: &Path) {
@@ -964,14 +1223,35 @@ impl Home {
         self.view.iter().position(|&i| i == self.selection)
     }
 
-    /// Rebuilds `view` from the search text, like the WebView2 home filter:
+    /// The favourites (shared with Mi Colección and the Gestor); refilters while on Favoritas.
+    pub fn set_favorites(&mut self, keys: impl IntoIterator<Item = String>) {
+        let keys: std::collections::HashSet<String> = keys.into_iter().map(|k| crate::gestor::path_key(&k)).collect();
+        if keys != self.favorite_keys {
+            self.favorite_keys = keys;
+            if self.active_filter == 2 {
+                self.refilter();
+            }
+        }
+    }
+
+    /// Rebuilds `view` from the filter tab and the search text, like the WebView2 home filter
+    /// (applyHomeFilter): Todas, Recientes (launched from the launcher) or Favoritas, then the
     /// name, folder, Minecraft version or loader containing the query.
     fn refilter(&mut self) {
         let query = self.search.trim().to_lowercase();
+        let filter = self.active_filter;
         self.view = self
             .cards
             .iter()
             .enumerate()
+            .filter(|(_, card)| {
+                let key = crate::gestor::path_key(&card.instance.path);
+                match filter {
+                    1 => self.recent_keys.contains(&key),
+                    2 => self.favorite_keys.contains(&key),
+                    _ => true,
+                }
+            })
             .filter(|(_, card)| {
                 let i = &card.instance;
                 let folder = std::path::Path::new(&i.path)
@@ -986,6 +1266,14 @@ impl Home {
             })
             .map(|(index, _)| index)
             .collect();
+        if filter == 1 {
+            // the last launched first
+            let rank = |i: &usize| {
+                let key = crate::gestor::path_key(&self.cards[*i].instance.path);
+                std::cmp::Reverse(self.recent_keys.iter().position(|k| *k == key))
+            };
+            self.view.sort_by_key(rank);
+        }
         if self.view_position().is_none()
             && let Some(&first) = self.view.first()
         {
@@ -1065,9 +1353,34 @@ impl Home {
         toolbar
     }
 
+    pub fn set_card_options(&mut self, show_badges: bool, card_tilt: bool) {
+        self.show_badges = show_badges;
+        self.card_tilt = card_tilt;
+    }
+
     pub fn is_over_toolbar(&self, window: &Window, cursor: PhysicalPosition<f64>, now: Instant) -> bool {
         self.toolbar_geometry(window, self.geometry(window, now), now)
             .contains(cursor)
+    }
+
+    pub fn is_over_viewer(&self, window: &Window, cursor: PhysicalPosition<f64>, now: Instant) -> bool {
+        let g = self.geometry(window, now);
+        self.toolbar_geometry(window, g, now).contains(cursor)
+            || self.carousel_contains(g, cursor, now)
+            || self.searching()
+            || self.editing()
+    }
+
+    fn carousel_contains(&self, g: Geometry, cursor: PhysicalPosition<f64>, now: Instant) -> bool {
+        if self.view.is_empty() {
+            return false;
+        }
+        let slide = self.shift(now).0;
+        let over_card = (0..5)
+            .any(|slot| self.has_card(slot) && contains(g.card(slot, slide), cursor));
+        let over_arrow = self.view.len() > 1
+            && [g.arrow(-1.0), g.arrow(1.0)].into_iter().any(|r| contains(r, cursor));
+        over_card || over_arrow
     }
 
     pub fn nudge_layout(
@@ -1085,12 +1398,7 @@ impl Home {
             self.nudge_target = if toolbar.contains(cursor) {
                 Some(LayoutTarget::Toolbar)
             } else {
-                let slide = self.shift(now).0;
-                let over_card = (0..5)
-                    .any(|slot| self.has_card(slot) && contains(g.card(slot, slide), cursor));
-                let over_arrow = self.view.len() > 1
-                    && [g.arrow(-1.0), g.arrow(1.0)].into_iter().any(|r| contains(r, cursor));
-                (over_card || over_arrow).then_some(LayoutTarget::Carousel)
+                self.carousel_contains(g, cursor, now).then_some(LayoutTarget::Carousel)
             };
         }
         let (offset, [min, max], saved) = match self.nudge_target {
@@ -1115,32 +1423,8 @@ impl Home {
         true
     }
 
-    pub fn is_over_carousel(&self, window: &Window, cursor: PhysicalPosition<f64>) -> bool {
-        let size = window.inner_size();
-        let w = size.width as f32;
-        let h = size.height as f32;
-        let dpi = window.scale_factor() as f32;
-        let dock_scale = dpi.min(w / 2160.0).min(h / 560.0);
-        let dock_top = h - 200.0 * dock_scale;
-        let titlebar_bottom = 105.0 * dpi;
-
-        let px = cursor.x as f32;
-        let py = cursor.y as f32;
-
-        if py <= titlebar_bottom || py >= dock_top || px < 0.0 || px > w {
-            return false;
-        }
-
-        let g = self.geometry(window, Instant::now());
-        let base_scale = dpi
-            .min(w / if g.five { 1644.0 } else { 1136.0 })
-            .min((h - titlebar_bottom - 200.0 * dock_scale).max(1.0) / 350.0);
-        let eff_scale = base_scale.max(g.scale);
-        let half_width = (if g.five { 850.0 } else { 600.0 }) * eff_scale + 80.0;
-        let min_x = (g.center[0] - half_width).max(0.0);
-        let max_x = (g.center[0] + half_width).min(w);
-
-        px >= min_x && px <= max_x
+    pub fn is_over_carousel(&self, window: &Window, cursor: PhysicalPosition<f64>, now: Instant) -> bool {
+        self.carousel_contains(self.geometry(window, now), cursor, now)
     }
 
     pub fn zoom(
@@ -1151,7 +1435,7 @@ impl Home {
         now: Instant,
     ) -> bool {
         let toolbar = self.is_over_toolbar(window, cursor, now);
-        if !toolbar && !self.is_over_carousel(window, cursor) {
+        if !toolbar && !self.is_over_carousel(window, cursor, now) {
             return false;
         }
         if amount.abs() < f32::EPSILON {
@@ -1274,6 +1558,15 @@ impl Home {
             self.filter_glider
                 .select(filter_rect(self.active_filter), now, self.reduced_motion);
             self.notice.clear();
+            if self.active_filter == 1 {
+                // read again: a game may have started since the tab was last shown
+                self.recent_keys = crate::gestor::load_recents()
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|p| crate::gestor::path_key(p))
+                    .collect();
+            }
+            self.refilter();
             return;
         }
         if hit == Hit::Search {
@@ -1559,7 +1852,7 @@ impl Home {
             self.card_hover.set(targets, now, CARD_HOVER, CARD_EASE);
         }
         let [h0, h1, h3, h4] = self.card_hover.sample(now, CARD_HOVER, CARD_EASE);
-        p.home_controls[5] = [h0, h1, h3, h4];
+        p.home_controls[5] = if self.card_tilt { [h0, h1, h3, h4] } else { [0.0; 4] };
         let on_selected = hover == Some(Hit::Card(0));
         if on_selected && self.selected_hover_since.is_none() {
             self.selected_hover_since = Some(now);
@@ -1575,7 +1868,7 @@ impl Home {
         }
         // y: seconds since it started, drives the looping shine while hovered.
         let alive = self.selected_hover_since.map_or(0.0, |t| now.saturating_duration_since(t).as_secs_f32());
-        p.home_controls[8] = [selected, alive, 0.0, 0.0];
+        p.home_controls[8] = [if self.card_tilt { selected } else { 0.0 }, alive, 0.0, 0.0];
         let arrows = [f32::from(hover == Some(Hit::Prev)), f32::from(hover == Some(Hit::Next))];
         if self.reduced_motion {
             self.arrow_hover = titlebar::Transition::new(arrows, now);
@@ -1690,7 +1983,9 @@ impl Home {
                         java
                     }
                 );
-                p.home_text[slot * 2 + 1].write(&details, space / (factor * 0.81));
+                if self.show_badges {
+                    p.home_text[slot * 2 + 1].write(&details, space / (factor * 0.81));
+                }
             }
         }
     }
@@ -1831,6 +2126,7 @@ mod tests {
             notice: String::new(),
             ready: true,
             refreshing: false,
+            catalog_seq: 1,
             slide: None,
             phase_started: now,
             create_icon: titlebar::Transition::new([0.0], now),
@@ -1842,6 +2138,10 @@ mod tests {
             nudge_target: None,
             reduced_motion: false,
             active_filter: 0,
+            recent_keys: Vec::new(),
+            favorite_keys: Default::default(),
+            show_badges: true,
+            card_tilt: true,
             filter_glider: titlebar::Glider::new(filter_rect(0), now),
             toolbar_hover: titlebar::Transition::new([0.0; 4], now),
             search_reveal: titlebar::Transition::new([0.0], now),
@@ -1895,6 +2195,7 @@ mod tests {
             notice: String::new(),
             ready: true,
             refreshing: false,
+            catalog_seq: 1,
             slide: None,
             phase_started: now,
             create_icon: titlebar::Transition::new([0.0], now),
@@ -1906,6 +2207,10 @@ mod tests {
             nudge_target: None,
             reduced_motion: false,
             active_filter: 0,
+            recent_keys: Vec::new(),
+            favorite_keys: Default::default(),
+            show_badges: true,
+            card_tilt: true,
             filter_glider: titlebar::Glider::new(filter_rect(0), now),
             toolbar_hover: titlebar::Transition::new([0.0; 4], now),
             search_reveal: titlebar::Transition::new([0.0], now),
@@ -1971,6 +2276,7 @@ mod tests {
             notice: String::new(),
             ready: true,
             refreshing: false,
+            catalog_seq: 1,
             slide: None,
             phase_started: now,
             create_icon: titlebar::Transition::new([0.0], now),
@@ -1982,6 +2288,10 @@ mod tests {
             nudge_target: None,
             reduced_motion: true,
             active_filter: 0,
+            recent_keys: Vec::new(),
+            favorite_keys: Default::default(),
+            show_badges: true,
+            card_tilt: true,
             filter_glider: titlebar::Glider::new(filter_rect(0), now),
             toolbar_hover: titlebar::Transition::new([0.0; 4], now),
             search_reveal: titlebar::Transition::new([0.0], now),
@@ -2089,6 +2399,102 @@ mod tests {
             }
             println!("checked {} instances", rows.len());
         }
+    }
+
+    #[test]
+    fn carousel_contains_respects_visible_cards_and_arrows_only() {
+        let area = HomeArea::from_size(2560.0, 1440.0, 1.0);
+        let now = Instant::now();
+        let center_of = |[x, y, w, h]: [f32; 4]| {
+            PhysicalPosition::new(f64::from(x + w * 0.5), f64::from(y + h * 0.5))
+        };
+
+        // 0 visible cards: never over carousel anywhere.
+        let mut empty = test_home(&[("Alpha", "1.20.1", "Forge")]);
+        empty.view.clear();
+        let g0 = Geometry::new(area, false, 1.0, 0);
+        assert!(!empty.carousel_contains(g0, PhysicalPosition::new(f64::from(g0.center[0]), f64::from(g0.center[1])), now));
+
+        // 1 visible card: only the center card slot (2) counts; no arrows or side slots.
+        let one = test_home(&[("Alpha", "1.20.1", "Forge")]);
+        let g1 = Geometry::new(area, false, 1.0, 0);
+        assert!(one.carousel_contains(g1, center_of(g1.card(2, 0.0)), now));
+        assert!(!one.carousel_contains(g1, center_of(g1.card(1, 0.0)), now));
+        assert!(!one.carousel_contains(g1, center_of(g1.card(3, 0.0)), now));
+        assert!(!one.carousel_contains(g1, center_of(g1.arrow(-1.0)), now));
+        assert!(!one.carousel_contains(g1, center_of(g1.arrow(1.0)), now));
+
+        // 2 visible cards: slots 1 & 2 and arrows count, empty slot 3 does not.
+        let two = test_home(&[("Alpha", "1.20.1", "Forge"), ("Beta", "1.20.1", "Forge")]);
+        let g2 = Geometry::new(area, false, 1.0, 0);
+        assert!(two.carousel_contains(g2, center_of(g2.card(1, 0.0)), now));
+        assert!(two.carousel_contains(g2, center_of(g2.card(2, 0.0)), now));
+        assert!(two.carousel_contains(g2, center_of(g2.arrow(-1.0)), now));
+        assert!(two.carousel_contains(g2, center_of(g2.arrow(1.0)), now));
+        assert!(!two.carousel_contains(g2, center_of(g2.card(3, 0.0)), now));
+
+        // 5+ visible cards: cards and arrows count, empty wallpaper above/below/beside does not.
+        let five = test_home(&[
+            ("One", "1.20.1", "Forge"),
+            ("Two", "1.20.1", "Forge"),
+            ("Three", "1.20.1", "Forge"),
+            ("Four", "1.20.1", "Forge"),
+            ("Five", "1.20.1", "Forge"),
+        ]);
+        let g5 = Geometry::new(area, true, 0.85, -16);
+        for slot in 0..5 {
+            assert!(five.carousel_contains(g5, center_of(g5.card(slot, 0.0)), now));
+        }
+        assert!(five.carousel_contains(g5, center_of(g5.arrow(-1.0)), now));
+        assert!(five.carousel_contains(g5, center_of(g5.arrow(1.0)), now));
+
+        // Empty areas inside the old band (above/below center card, above side card, above arrow, far edges).
+        let center_card = g5.card(2, 0.0);
+        assert!(!five.carousel_contains(g5, PhysicalPosition::new(f64::from(g5.center[0]), f64::from(center_card[1] - 12.0)), now));
+        assert!(!five.carousel_contains(g5, PhysicalPosition::new(f64::from(g5.center[0]), f64::from(center_card[1] + center_card[3] + 12.0)), now));
+        let side_card = g5.card(1, 0.0);
+        assert!(!five.carousel_contains(g5, PhysicalPosition::new(f64::from(side_card[0] + side_card[2] * 0.5), f64::from(side_card[1] - 10.0)), now));
+        let right_arrow = g5.arrow(1.0);
+        assert!(!five.carousel_contains(g5, PhysicalPosition::new(f64::from(right_arrow[0] + right_arrow[2] * 0.5), f64::from(right_arrow[1] - 10.0)), now));
+        assert!(!five.carousel_contains(g5, PhysicalPosition::new(f64::from(right_arrow[0] + right_arrow[2] + 15.0), f64::from(g5.center[1])), now));
+    }
+
+    #[test]
+    fn startup_ready_waits_for_latest_catalog_sequence() {
+        let mut home = test_home(&[]);
+        home.ready = false;
+        home.refreshing = true;
+        home.catalog_seq = 2;
+        assert!(!home.startup_ready());
+
+        // Stale scan result must not reveal an empty or un-customized carousel.
+        assert!(!home.apply_catalog(1, Vec::new()));
+        assert!(!home.startup_ready());
+
+        assert!(home.apply_catalog(2, Vec::new()));
+        assert!(home.startup_ready());
+    }
+
+    #[test]
+    fn block_faces_atlas_has_expected_dimensions() {
+        let (atlas, cols, px) = block_faces_atlas().expect("bundled block faces");
+        assert_eq!(atlas.dimensions(), (768, 320));
+        assert_eq!(cols, 24);
+        assert_eq!(px, 32);
+    }
+
+    #[test]
+    fn gif_subsampling_caps_frames_and_preserves_total_duration() {
+        let raw = vec![0.05_f32; 120];
+        let kept = subsample_gif_delays(&raw, MAX_GIF_FRAMES);
+        assert_eq!(kept.len(), MAX_GIF_FRAMES);
+        let total_before: f32 = raw.iter().sum();
+        let total_after: f32 = kept.iter().map(|&(_, d)| d).sum();
+        assert!((total_before - total_after).abs() < 1e-4);
+
+        let short = vec![0.1_f32; 10];
+        let kept_short = subsample_gif_delays(&short, MAX_GIF_FRAMES);
+        assert_eq!(kept_short.len(), 10);
     }
 
 }

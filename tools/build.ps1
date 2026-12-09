@@ -1,7 +1,7 @@
-﻿# Rebuilds the wgpu launcher (target/release) and the Wallpaper Engine/video
-# bridge (scratch/we-bridge-bin) from the current checkout.
-# `python -B bridge/run.py` already calls this when needed; run it by hand only
-# to force a full rebuild. -BridgeOnly skips cargo.
+﻿# Rebuilds the wgpu launcher (target/release), the Rust bridge (bridge-rs),
+# and the Wallpaper Engine/video bridge (scratch/we-bridge-bin) from the current checkout.
+# `cargo run --release --manifest-path bridge-rs/Cargo.toml` already calls this when needed;
+# run it by hand only to force a full rebuild. -BridgeOnly skips cargo.
 param([switch]$BridgeOnly)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
@@ -11,6 +11,9 @@ if (-not $BridgeOnly) {
     Write-Host '== Launcher (cargo)' -ForegroundColor Cyan
     cargo build --release --locked
     if ($LASTEXITCODE) { throw 'cargo build failed' }
+    Write-Host '== Puente Rust (bridge-rs)' -ForegroundColor Cyan
+    cargo build --release --manifest-path (Join-Path $root 'bridge-rs/Cargo.toml') --locked
+    if ($LASTEXITCODE) { throw 'cargo build (bridge-rs) failed' }
 }
 
 $detours = Join-Path $root 'scratch/we-detours'
@@ -25,7 +28,7 @@ $vcvars = Join-Path $vs 'VC/Auxiliary/Build/vcvars64.bat'
 
 Write-Host '== Bridge (Wallpaper Engine + video)' -ForegroundColor Cyan
 $bin = Join-Path $root 'scratch/we-bridge-bin'
-foreach ($part in 'host.exe', 'producer.dll', 'video.exe', 'video-mpv.exe', 'video-profile-mpv.exe') {
+foreach ($part in 'host.exe', 'producer.dll', 'video.exe', 'ika_video.dll', 'Ika Videos.exe', 'video-mpv.exe', 'video-profile-mpv.exe') {
     Remove-Item -LiteralPath (Join-Path $bin $part) -Force -ErrorAction SilentlyContinue
 }
 cmd /c "`"$vcvars`" >nul && `"$root\bridge\build.cmd`" `"$detours`" `"$bin`""

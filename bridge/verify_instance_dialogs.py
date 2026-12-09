@@ -58,7 +58,7 @@ def main():
     viewer = None
     try:
         with log.open("w", encoding="utf8") as handle:
-            viewer = subprocess.Popen([run.ROOT / "target/release/ika-wgpu-wallpaper-bridge.exe",
+            viewer = subprocess.Popen([run.ROOT / "target/release/ika-launcher.exe",
                                        "--shared-source", worker.info], env=env, stdout=handle, stderr=handle,
                                       creationflags=subprocess.CREATE_NO_WINDOW)
         hwnd, = run.wait_for(lambda: run.windows_on_display(viewer.pid)

@@ -17,7 +17,8 @@ pub struct Source {
     pid: u32,
     pub size: [u32; 2],
     pub format: wgpu::TextureFormat,
-    pub video: bool,
+    pub animated: bool,
+    pub native_parallax: bool,
     frame: usize,
     ready: usize,
     used: usize,
@@ -50,9 +51,10 @@ impl Source {
             .collect::<std::result::Result<Vec<_>, _>>()?
             .try_into()
             .map_err(|_| "Metadatos incompletos de la textura compartida")?;
-        let video = match (fields.next(), fields.next()) {
-            (None, None) => false,
-            (Some("video"), None) => true,
+        let (animated, native_parallax) = match (fields.next(), fields.next()) {
+            (None, None) | (Some("video" | "scene"), None) => (true, false),
+            (Some("scene_parallax"), None) => (true, true),
+            (Some("image"), None) => (false, false),
             _ => return Err("Tipo de textura compartida desconocido".into()),
         };
         let format = match format {
@@ -74,7 +76,8 @@ impl Source {
             pid: pid.try_into()?,
             size: [width as u32, height as u32],
             format,
-            video,
+            animated,
+            native_parallax,
             frame,
             ready,
             used,
@@ -153,7 +156,7 @@ impl Source {
                 depth_or_array_layers: 1,
             };
             let mut usage = wgpu::TextureUsages::TEXTURE_BINDING;
-            if self.video || std::env::var("IKA_PRESENT_COPY").as_deref() == Ok("1") {
+            if self.animated || std::env::var("IKA_PRESENT_COPY").as_deref() == Ok("1") {
                 usage |= wgpu::TextureUsages::COPY_SRC;
             }
             let desc = wgpu::TextureDescriptor {
@@ -270,5 +273,35 @@ impl SharedFrames {
             println!("Shared frames rendered: {frame}");
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn read_manifest(content: &str) -> Result<Source> {
+        let nanos = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+        let path = std::env::temp_dir().join(format!("ika-shared-{}-{nanos}.txt", std::process::id()));
+        std::fs::write(&path, content)?;
+        let parsed = Source::read(&path);
+        let _ = std::fs::remove_file(&path);
+        parsed
+    }
+
+    #[test]
+    fn parses_animated_and_still_manifests() {
+        let plain = read_manifest("10 2560 1440 28 1 2 3\n").unwrap();
+        assert!(plain.animated && !plain.native_parallax);
+        let scene = read_manifest("10 2560 1440 28 1 2 3 scene\n").unwrap();
+        assert!(scene.animated && !scene.native_parallax);
+        let scene_par = read_manifest("10 2560 1440 28 1 2 3 scene_parallax\n").unwrap();
+        assert!(scene_par.animated && scene_par.native_parallax);
+        let video = read_manifest("10 2560 1440 87 1 2 3 video\n").unwrap();
+        assert!(video.animated && !video.native_parallax);
+        let image = read_manifest("10 2560 1440 87 1 2 3 image\n").unwrap();
+        assert!(!image.animated && !image.native_parallax);
+        assert!(read_manifest("10 2560 1440 87 1 2 3 unknown\n").is_err());
     }
 }

@@ -5,13 +5,13 @@
 use egui::{Align2, Color32 as C, FontFamily, FontId, Painter, Pos2, Rect, Stroke, Vec2, pos2, vec2};
 use std::{f32::consts::TAU, time::Instant};
 
-const OPEN: f32 = 0.30;
-const CLOSE: f32 = 0.18;
+pub(crate) const OPEN: f32 = 0.30;
+pub(crate) const CLOSE: f32 = 0.18;
 const HOVER: f32 = 0.20;
 const ITEM_H: f32 = 34.0;
 const WIDTH: f32 = 258.0;
 const SPRING: [f32; 4] = [0.175, 0.885, 0.32, 1.275];
-const OUT: [f32; 4] = [0.16, 1.0, 0.3, 1.0];
+pub(crate) const OUT: [f32; 4] = [0.16, 1.0, 0.3, 1.0];
 const FILL: C = C::from_rgb(0x04, 0x04, 0x16);
 /// Same loop as the titlebar's outer edge (title_phase.x: 2400 px in 18 s).
 const RAMP_PERIOD: f32 = 18.0;
@@ -58,10 +58,18 @@ pub enum Action {
     Screenshots,
     Rename,
     Console,
+    WallpaperCopyName,
+    WallpaperTogglePlaylist,
+    WallpaperConfigure,
+    WallpaperOpenSteam,
+    WallpaperDelete,
+    /// Inicio's layout: the carousel's auto-hide, and switching to the desktop grid.
+    ToggleAutohide,
+    SwitchToGrid,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Icon {
+pub(crate) enum Icon {
     Play,
     Stop,
     Pencil,
@@ -76,6 +84,11 @@ enum Icon {
     Camera,
     Rename,
     Terminal,
+    PlaylistAdd,
+    Sliders,
+    ExternalLink,
+    EyeOff,
+    Grid,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -99,11 +112,13 @@ struct Item {
 pub enum Kind {
     Carousel,
     Dock,
+    Wallpaper,
 }
 
 pub struct Menu {
     pub kind: Kind,
     pub path: String,
+    pub wallpaper: Option<crate::wallpapers::ContextInfo>,
     title: String,
     subtitle: String,
     items: Vec<Item>,
@@ -125,6 +140,12 @@ fn ease(t: f32, curve: [f32; 4]) -> f32 {
 
 impl Menu {
     pub fn carousel(instance: &crate::minecraft::Instance, running: bool, at: Pos2, now: Instant, reduced_motion: bool) -> Self {
+        Self::carousel_with(instance, running, false, at, now, reduced_motion)
+    }
+
+    /// The carousel menu, ending with the layout options: auto-hide (checked when on) and
+    /// Cambiar a Cuadrícula.
+    pub fn carousel_with(instance: &crate::minecraft::Instance, running: bool, autohide: bool, at: Pos2, now: Instant, reduced_motion: bool) -> Self {
         let mut items = Vec::new();
         if running {
             items.push(item(Action::Stop, "Detener instancia", Icon::Stop, C::from_rgb(0xfb, 0xbf, 0x24), Tone::Warn, false));
@@ -137,6 +158,16 @@ impl Menu {
             item(Action::Duplicate, "Duplicar instancia", Icon::Copy, C::from_rgb(0x38, 0xbd, 0xf8), Tone::Normal, false),
             item(Action::Delete, "Eliminar instancia", Icon::Trash, C::from_rgb(0xf8, 0x71, 0x71), Tone::Danger, true),
         ]);
+        let light = C::from_rgb(0xe2, 0xe8, 0xf0);
+        items.push(item(
+            Action::ToggleAutohide,
+            if autohide { "No ocultar automáticamente" } else { "Ocultar automáticamente" },
+            Icon::EyeOff,
+            light,
+            Tone::Normal,
+            true,
+        ));
+        items.push(item(Action::SwitchToGrid, "Cambiar a Cuadrícula", Icon::Grid, light, Tone::Normal, false));
         let loader = if instance.loader.is_empty() { "Forge" } else { &instance.loader };
         let version = if instance.mc_version.is_empty() { "1.20.1" } else { &instance.mc_version };
         Self::new(Kind::Carousel, instance, items, at, format!("Minecraft {version} · {loader}"), now, reduced_motion)
@@ -164,11 +195,49 @@ impl Menu {
         menu
     }
 
+    pub fn wallpaper(info: crate::wallpapers::ContextInfo, at: Pos2, now: Instant, reduced_motion: bool) -> Self {
+        let light = C::from_rgb(0xe2, 0xe8, 0xf0);
+        let mut items = vec![
+            item(Action::WallpaperCopyName, "Copiar nombre", Icon::Copy, light, Tone::Normal, false),
+        ];
+        if info.local_index.is_some() {
+            let label = if info.in_list { "Quitar de playlist" } else { "Añadir a playlist" };
+            items.push(item(Action::WallpaperTogglePlaylist, label, Icon::PlaylistAdd, light, Tone::Normal, false));
+        }
+        if info.has_config {
+            items.push(item(Action::WallpaperConfigure, "Configurar fondo", Icon::Sliders, light, Tone::Normal, false));
+        }
+        if info.steam_url.is_some() {
+            items.push(item(Action::WallpaperOpenSteam, "Abrir en Steam", Icon::ExternalLink, light, Tone::Normal, false));
+        }
+        if info.local_index.is_some() {
+            items.push(item(Action::WallpaperDelete, "Borrar fondo del disco", Icon::Trash, C::from_rgb(0xf8, 0x5c, 0x74), Tone::Danger, false));
+        }
+        let hover = items.iter().map(|_| (0.0, now, 0.0)).collect();
+        Self {
+            kind: Kind::Wallpaper,
+            path: String::new(),
+            wallpaper: Some(info),
+            title: String::new(),
+            subtitle: String::new(),
+            items,
+            anchor: at,
+            opened: now,
+            closing: None,
+            hover,
+            hovered: None,
+            confirm: None,
+            reduced_motion,
+            born: now,
+        }
+    }
+
     fn new(kind: Kind, instance: &crate::minecraft::Instance, items: Vec<Item>, anchor: Pos2, subtitle: String, now: Instant, reduced_motion: bool) -> Self {
         let hover = items.iter().map(|_| (0.0, now, 0.0)).collect();
         Self {
             kind,
             path: instance.path.clone(),
+            wallpaper: None,
             title: instance.name.to_uppercase(),
             subtitle,
             items,
@@ -221,7 +290,7 @@ impl Menu {
     pub fn rect(&self, screen: Rect) -> Rect {
         let size = vec2(WIDTH, self.body_h());
         let mut min = match self.kind {
-            Kind::Carousel => self.anchor,
+            Kind::Carousel | Kind::Wallpaper => self.anchor,
             // Centered above the "⋮" button.
             Kind::Dock => self.anchor - vec2(size.x * 0.5, size.y + 10.0),
         };
@@ -277,7 +346,7 @@ impl Menu {
             let (cancel, accept) = confirm_buttons(r);
             if accept.contains(p) {
                 self.close(now);
-                return Some(Action::Delete);
+                return Some(if self.kind == Kind::Wallpaper { Action::WallpaperDelete } else { Action::Delete });
             }
             if cancel.contains(p) || !r.contains(p) {
                 self.confirm = None;
@@ -287,7 +356,7 @@ impl Menu {
         let rect = self.rect(screen);
         let index = (0..self.items.len()).find(|&i| self.item_rect(rect, i).contains(p))?;
         let action = self.items[index].action;
-        if action == Action::Delete {
+        if matches!(action, Action::Delete | Action::WallpaperDelete) {
             self.confirm = Some(now);
             return None;
         }
@@ -298,23 +367,12 @@ impl Menu {
     pub fn paint(&self, painter: &Painter, now: Instant) {
         let screen = painter.clip_rect();
         let rect = self.rect(screen);
-        let open_t = (now.saturating_duration_since(self.opened).as_secs_f32() / OPEN).min(1.0);
-        let close_t = self.closing.map_or(0.0, |t| (now.saturating_duration_since(t).as_secs_f32() / CLOSE).min(1.0));
-        let (shown, scale, dy, alpha) = if self.reduced_motion {
-            (1.0, 1.0, 0.0, if self.closing.is_some() { 0.0 } else { 1.0 })
-        } else if self.closing.is_some() {
-            let e = ease(close_t, [0.4, 0.0, 1.0, 1.0]);
-            (1.0, 1.0 - 0.22 * e, 14.0 * e, 1.0 - e)
-        } else {
-            let e = ease(open_t, SPRING);
-            let reveal = ease(open_t / 0.6, OUT);
-            (reveal, 0.68 + 0.32 * e, -16.0 * (1.0 - e), ease(open_t / 0.5, OUT))
-        };
+        let (shown, scale, dy, alpha) = reveal(self.opened, self.closing, self.reduced_motion, now);
         if alpha <= 0.0 {
             return;
         }
         let origin = match self.kind {
-            Kind::Carousel => rect.left_top(),
+            Kind::Carousel | Kind::Wallpaper => rect.left_top(),
             Kind::Dock => rect.center_bottom(),
         };
         let r = Rect::from_min_max(
@@ -323,13 +381,18 @@ impl Menu {
         )
         .translate(vec2(0.0, dy));
         let fade = |c: C| c.gamma_multiply(alpha);
-        // Shadow, glass body and violet border.
-        painter.rect_filled(r.translate(vec2(0.0, 12.0)).expand(6.0), 22.0, fade(C::from_black_alpha(110)));
-        painter.rect_filled(r, 18.0, fade(FILL));
-        self.border(painter, r, 18.0, alpha, now);
+        let secs = if self.reduced_motion { 0.0 } else { now.saturating_duration_since(self.born).as_secs_f32() };
+        if self.kind != Kind::Carousel {
+            painter.rect_filled(
+                r.translate(vec2(0.0, 12.0)).expand(6.0),
+                22.0,
+                C::from_black_alpha(110).gamma_multiply(alpha),
+            );
+        }
+        paint_shell(painter, r, alpha, secs);
         // Reveal from the anchor side (clip grows over the opening).
         let clip = match self.kind {
-            Kind::Carousel => Rect::from_min_max(r.min, pos2(r.right(), r.top() + r.height() * shown.max(0.02))),
+            Kind::Carousel | Kind::Wallpaper => Rect::from_min_max(r.min, pos2(r.right(), r.top() + r.height() * shown.max(0.02))),
             Kind::Dock => Rect::from_min_max(pos2(r.left(), r.bottom() - r.height() * shown.max(0.02)), r.max),
         };
         let p = painter.with_clip_rect(clip.intersect(screen));
@@ -384,44 +447,10 @@ impl Menu {
         }
     }
 
-    /// The titlebar's animated gradient running around the rounded outline.
+    /// The titlebar's animated gradient running seamlessly around the rounded outline.
     fn border(&self, painter: &Painter, r: Rect, radius: f32, alpha: f32, now: Instant) {
-        let shift = if self.reduced_motion {
-            0.0
-        } else {
-            (now.saturating_duration_since(self.born).as_secs_f32() % RAMP_PERIOD) * (2400.0 / RAMP_PERIOD)
-        };
-        let r = r.shrink(0.75);
-        let radius = radius.min(r.width() * 0.5).min(r.height() * 0.5);
-        // Walk the outline: 4 edges and 4 quarter arcs, in steps of ~6 px.
-        let mut pts: Vec<Pos2> = Vec::new();
-        let corner = |c: Pos2, a0: f32, pts: &mut Vec<Pos2>| {
-            for k in 0..=6 {
-                let a = a0 + std::f32::consts::FRAC_PI_2 * k as f32 / 6.0;
-                pts.push(c + vec2(a.cos(), a.sin()) * radius);
-            }
-        };
-        let pi = std::f32::consts::PI;
-        corner(pos2(r.right() - radius, r.top() + radius), -pi / 2.0, &mut pts);
-        corner(pos2(r.right() - radius, r.bottom() - radius), 0.0, &mut pts);
-        corner(pos2(r.left() + radius, r.bottom() - radius), pi / 2.0, &mut pts);
-        corner(pos2(r.left() + radius, r.top() + radius), pi, &mut pts);
-        pts.push(pts[0]);
-        let mut walked = 0.0;
-        for w in pts.windows(2) {
-            let len = (w[1] - w[0]).length();
-            let steps = (len / 6.0).ceil().max(1.0) as usize;
-            for k in 0..steps {
-                let a = w[0] + (w[1] - w[0]) * (k as f32 / steps as f32);
-                let b = w[0] + (w[1] - w[0]) * ((k + 1) as f32 / steps as f32);
-                let at = walked + len * (k as f32 + 0.5) / steps as f32;
-                let color = ramp_at(at * 2.0 - shift).gamma_multiply(alpha);
-                // Soft glow under a crisp core, like the titlebar hairline.
-                painter.line_segment([a, b], Stroke::new(4.0, color.gamma_multiply(0.30)));
-                painter.line_segment([a, b], Stroke::new(1.6, color));
-            }
-            walked += len;
-        }
+        let secs = if self.reduced_motion { 0.0 } else { now.saturating_duration_since(self.born).as_secs_f32() };
+        animated_border(painter, r, radius, alpha, secs);
     }
 
     fn paint_confirm(&self, painter: &Painter, r: Rect, now: Instant) {
@@ -432,15 +461,142 @@ impl Menu {
         painter.rect_filled(r, 18.0, FILL.gamma_multiply(a));
         self.border(painter, r, 18.0, a, now);
         let bold = FontId::new(14.0, FontFamily::Name("ika-semibold".into()));
-        painter.text(r.min + vec2(22.0, 28.0), Align2::LEFT_CENTER, "ELIMINAR INSTANCIA", bold.clone(), C::from_rgb(0xf8, 0x71, 0x71).gamma_multiply(a));
-        painter.text(r.min + vec2(22.0, 58.0), Align2::LEFT_CENTER, &self.title, FontId::new(13.0, FontFamily::Proportional), C::WHITE.gamma_multiply(a));
-        painter.text(r.min + vec2(22.0, 82.0), Align2::LEFT_CENTER, "Se moverá a la papelera de Ika; puedes recuperarla.", FontId::new(11.5, FontFamily::Proportional), C::from_rgb(0x94, 0xa3, 0xb8).gamma_multiply(a));
+        let (heading, subtitle, body, confirm_label) = if let Some(wp) = &self.wallpaper {
+            ("BORRAR FONDO DEL DISCO", wp.name.as_str(), "Se borrará permanentemente de tu equipo.", "Borrar fondo")
+        } else {
+            ("ELIMINAR INSTANCIA", self.title.as_str(), "Se moverá a la papelera de Ika; puedes recuperarla.", "Eliminar instancia")
+        };
+        painter.text(r.min + vec2(22.0, 28.0), Align2::LEFT_CENTER, heading, bold.clone(), C::from_rgb(0xf8, 0x71, 0x71).gamma_multiply(a));
+        painter.text(r.min + vec2(22.0, 58.0), Align2::LEFT_CENTER, subtitle, FontId::new(13.0, FontFamily::Proportional), C::WHITE.gamma_multiply(a));
+        painter.text(r.min + vec2(22.0, 82.0), Align2::LEFT_CENTER, body, FontId::new(11.5, FontFamily::Proportional), C::from_rgb(0x94, 0xa3, 0xb8).gamma_multiply(a));
         let (cancel, accept) = confirm_buttons(r);
         painter.rect(cancel, 10.0, C::from_white_alpha((14.0 * a) as u8), Stroke::new(1.0, C::from_white_alpha((40.0 * a) as u8)), egui::StrokeKind::Inside);
         painter.text(cancel.center(), Align2::CENTER_CENTER, "Cancelar", bold.clone(), C::WHITE.gamma_multiply(a));
         painter.rect_filled(accept, 10.0, C::from_rgb(220, 38, 38).gamma_multiply(a));
-        painter.text(accept.center(), Align2::CENTER_CENTER, "Eliminar instancia", bold, C::WHITE.gamma_multiply(a));
+        painter.text(accept.center(), Align2::CENTER_CENTER, confirm_label, bold, C::WHITE.gamma_multiply(a));
     }
+}
+
+pub(crate) fn reveal(opened: Instant, closing: Option<Instant>, reduced: bool, now: Instant) -> (f32, f32, f32, f32) {
+    if reduced {
+        return (1.0, 1.0, 0.0, if closing.is_some() { 0.0 } else { 1.0 });
+    }
+    if let Some(closed) = closing {
+        let e = ease(now.saturating_duration_since(closed).as_secs_f32() / CLOSE, [0.4, 0.0, 1.0, 1.0]);
+        return (1.0, 1.0 - 0.22 * e, 14.0 * e, 1.0 - e);
+    }
+    let t = (now.saturating_duration_since(opened).as_secs_f32() / OPEN).min(1.0);
+    let e = ease(t, SPRING);
+    (ease(t / 0.6, OUT), 0.68 + 0.32 * e, -16.0 * (1.0 - e), ease(t / 0.5, OUT))
+}
+
+pub(crate) fn paint_shell(painter: &Painter, r: Rect, alpha: f32, secs: f32) {
+    painter.rect_filled(r, 18.0, FILL.gamma_multiply(alpha));
+    animated_border(painter, r, 18.0, alpha, secs);
+}
+
+/// The titlebar's animated gradient running around a rounded outline (the selected-item border).
+/// `secs`: seconds since it appeared (0 with reduced motion).
+pub(crate) fn animated_border(painter: &Painter, r: Rect, radius: f32, alpha: f32, secs: f32) {
+        let shift = (secs % RAMP_PERIOD) * (2400.0 / RAMP_PERIOD);
+        let radius = radius.min(r.width() * 0.5).min(r.height() * 0.5);
+        if radius <= 0.0 || r.width() <= 0.0 || r.height() <= 0.0 {
+            return;
+        }
+        let px = painter.ctx().pixels_per_point().max(1.0);
+        let center_d = -0.75;
+        let arc_steps = ((radius + center_d).max(1.0) * px * 0.65).ceil().clamp(16.0, 48.0) as usize;
+        let corner_box = r.shrink(radius);
+        let corners = [
+            (corner_box.right_top(), -90.0_f32),
+            (corner_box.right_bottom(), 0.0),
+            (corner_box.left_bottom(), 90.0),
+            (corner_box.left_top(), 180.0),
+        ];
+
+        let mut samples: Vec<(Pos2, Vec2)> = Vec::new();
+        for (i, &(center, angle)) in corners.iter().enumerate() {
+            for step in 0..=arc_steps {
+                let unit = Vec2::angled((angle + 90.0 * step as f32 / arc_steps as f32).to_radians());
+                samples.push((center, unit));
+            }
+            let (next, next_angle) = corners[(i + 1) % corners.len()];
+            let edge_len = (next - center).length();
+            let line_steps = (edge_len / 6.0).ceil().max(1.0) as usize;
+            let unit = Vec2::angled(next_angle.to_radians());
+            for step in 1..line_steps {
+                samples.push((center.lerp(next, step as f32 / line_steps as f32), unit));
+            }
+        }
+
+        let center_pts: Vec<Pos2> = samples
+            .iter()
+            .map(|&(c, u)| c + u * (radius + center_d).max(0.0))
+            .collect();
+        let mut arc = Vec::with_capacity(center_pts.len());
+        let mut walked = 0.0_f32;
+        arc.push(0.0);
+        for w in center_pts.windows(2) {
+            walked += (w[1] - w[0]).length();
+            arc.push(walked);
+        }
+        let total_len = (walked + (center_pts[0] - *center_pts.last().unwrap()).length()).max(1.0);
+        let colors: Vec<C> = arc
+            .iter()
+            .map(|&d| ramp_at((d / total_len) * 2400.0 - shift).gamma_multiply(alpha))
+            .collect();
+
+        let feather = (0.5 / px).min(0.45);
+        paint_ring_mesh(
+            painter,
+            &samples,
+            &colors,
+            radius,
+            [center_d - 2.2, center_d - 0.8, center_d + 0.8, center_d + 2.2],
+            [0.0, 0.30, 0.30, 0.0],
+        );
+        let half = 0.8;
+        let f = feather.min(half * 0.8);
+        paint_ring_mesh(
+            painter,
+            &samples,
+            &colors,
+            radius,
+            [center_d - half - f, center_d - half + f, center_d + half - f, center_d + half + f],
+            [0.0, 1.0, 1.0, 0.0],
+        );
+    }
+
+fn paint_ring_mesh(
+    painter: &Painter,
+    samples: &[(Pos2, Vec2)],
+    colors: &[C],
+    radius: f32,
+    offsets: [f32; 4],
+    opacities: [f32; 4],
+) {
+    let mut mesh = egui::Mesh::default();
+    for (&(anchor, unit), &color) in samples.iter().zip(colors) {
+        for (&offset, &opacity) in offsets.iter().zip(&opacities) {
+            let pos = anchor + unit * (radius + offset).max(0.0);
+            let vertex_color = if opacity <= 0.0 {
+                C::TRANSPARENT
+            } else {
+                color.gamma_multiply(opacity)
+            };
+            mesh.colored_vertex(pos, vertex_color);
+        }
+    }
+    let count = samples.len() as u32;
+    for i in 0..count {
+        let a = i * 4;
+        let b = ((i + 1) % count) * 4;
+        for band in 0..3 {
+            mesh.add_triangle(a + band, b + band, a + band + 1);
+            mesh.add_triangle(a + band + 1, b + band, b + band + 1);
+        }
+    }
+    painter.add(egui::Shape::mesh(mesh));
 }
 
 fn confirm_buttons(r: Rect) -> (Rect, Rect) {
@@ -474,7 +630,7 @@ fn rot(v: Vec2, a: f32) -> Vec2 {
 
 /// Each icon has its own looping motion while hovered (`t` seconds hovered,
 /// `h` hover level), mirroring the WebView2 keyframes.
-fn draw_icon(p: &Painter, icon: Icon, at: Pos2, r: f32, color: C, t: f32, h: f32) {
+pub(crate) fn draw_icon(p: &Painter, icon: Icon, at: Pos2, r: f32, color: C, t: f32, h: f32) {
     let pulse = (t * TAU / 0.9).sin() * 0.5 + 0.5;
     let k = r / 7.0;
     let line = |a: Vec2, b: Vec2, at: Pos2| p.line_segment([at + a * k, at + b * k], Stroke::new(1.6 * k, color));
@@ -576,6 +732,49 @@ fn draw_icon(p: &Painter, icon: Icon, at: Pos2, r: f32, color: C, t: f32, h: f32
             let blink = if h > 0.0 && (t * 2.2).fract() > 0.5 { 0.25 } else { 1.0 };
             p.line_segment([at + vec2(0.0, 5.0) * k, at + vec2(7.0, 5.0) * k], Stroke::new(1.6 * k, color.gamma_multiply(blink)));
         }
+        Icon::PlaylistAdd => {
+            line(vec2(-7.0, -4.0), vec2(2.0, -4.0), at);
+            line(vec2(-7.0, 0.0), vec2(2.0, 0.0), at);
+            line(vec2(-7.0, 4.0), vec2(-1.0, 4.0), at);
+            let s = 1.0 + 0.18 * pulse * h;
+            p.line_segment([at + vec2(4.0, 1.0) * k, at + vec2(4.0, 7.0) * k * s], Stroke::new(1.6 * k, color));
+            p.line_segment([at + vec2(1.0, 4.0) * k, at + vec2(7.0, 4.0) * k * s], Stroke::new(1.6 * k, color));
+        }
+        Icon::Sliders => {
+            for (x, knob_y) in [(-4.5f32, -1.5f32), (0.0, 2.0), (4.5, -2.5)] {
+                let dy = knob_y + 1.5 * (t * TAU / 1.0 + x).sin() * h;
+                line(vec2(x, -6.5), vec2(x, 6.5), at);
+                line(vec2(x - 2.0, dy), vec2(x + 2.0, dy), at);
+            }
+        }
+        Icon::ExternalLink => {
+            line(vec2(-1.0, -6.0), vec2(-6.0, -6.0), at);
+            line(vec2(-6.0, -6.0), vec2(-6.0, 6.0), at);
+            line(vec2(-6.0, 6.0), vec2(6.0, 6.0), at);
+            line(vec2(6.0, 6.0), vec2(6.0, 1.0), at);
+            let d = vec2(1.5, -1.5) * pulse * h;
+            p.line_segment([at + vec2(-1.0, 1.0) * k, at + (vec2(6.0, -6.0) + d) * k], Stroke::new(1.6 * k, color));
+            p.line_segment([at + (vec2(2.0, -6.0) + d) * k, at + (vec2(6.0, -6.0) + d) * k], Stroke::new(1.6 * k, color));
+            p.line_segment([at + (vec2(6.0, -2.0) + d) * k, at + (vec2(6.0, -6.0) + d) * k], Stroke::new(1.6 * k, color));
+        }
+        Icon::EyeOff => {
+            let pts: Vec<Pos2> = (0..=16).map(|i| {
+                let a = std::f32::consts::PI * i as f32 / 16.0;
+                at + vec2(-7.0 * a.cos(), -4.0 * a.sin()) * k
+            }).collect();
+            p.add(egui::Shape::line(pts.clone(), Stroke::new(1.6 * k, color)));
+            let low: Vec<Pos2> = pts.iter().map(|q| pos2(q.x, 2.0 * at.y - q.y)).collect();
+            p.add(egui::Shape::line(low, Stroke::new(1.6 * k, color)));
+            p.circle_stroke(at, 2.2 * k, Stroke::new(1.6 * k, color));
+            line(vec2(-6.5, 6.5 - 1.0 * h), vec2(6.5, -6.5 + 1.0 * h), at);
+        }
+        Icon::Grid => {
+            let g = 1.0 + 0.25 * pulse * h;
+            for (dx, dy) in [(-3.6f32, -3.6f32), (3.6, -3.6), (-3.6, 3.6), (3.6, 3.6)] {
+                let c = at + vec2(dx, dy) * k * g;
+                p.rect_stroke(egui::Rect::from_center_size(c, vec2(5.0, 5.0) * k), 1.2 * k, Stroke::new(1.5 * k, color), egui::StrokeKind::Middle);
+            }
+        }
     }
 }
 #[cfg(test)]
@@ -605,7 +804,7 @@ mod tests {
         let now = Instant::now();
         let labels = |m: &Menu| m.items.iter().map(|i| i.label).collect::<Vec<_>>();
         let carousel = Menu::carousel(&instance(), false, pos2(100.0, 100.0), now, true);
-        assert_eq!(labels(&carousel), ["Jugar esta instancia", "Editar instancia", "Abrir en el explorador", "Duplicar instancia", "Eliminar instancia"]);
+        assert_eq!(labels(&carousel), ["Jugar esta instancia", "Editar instancia", "Abrir en el explorador", "Duplicar instancia", "Eliminar instancia", "Ocultar automáticamente", "Cambiar a Cuadrícula"]);
         assert_eq!(carousel.subtitle, "Minecraft 1.20.1 · Forge");
         let running = Menu::carousel(&instance(), true, pos2(100.0, 100.0), now, true);
         assert_eq!(running.items[0].action, Action::Stop);
@@ -636,5 +835,38 @@ mod tests {
         let menu = Menu::carousel(&instance(), false, pos2(1270.0, 700.0), now, true);
         let r = menu.rect(screen);
         assert!(screen.contains_rect(r), "{r:?}");
+    }
+
+    #[test]
+    fn border_gradient_is_seamless_around_closed_outline() {
+        let now = Instant::now();
+        let menu = Menu::carousel(&instance(), false, pos2(100.0, 100.0), now, true);
+        let ctx = egui::Context::default();
+        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let painter = Painter::new(
+                ui.ctx().clone(),
+                egui::LayerId::background(),
+                Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0)),
+            );
+            menu.border(&painter, Rect::from_min_size(pos2(100.0, 100.0), vec2(258.0, 232.0)), 18.0, 1.0, now);
+        });
+        assert_eq!(output.shapes.len(), 2, "glow + core continuous ring meshes");
+        for clipped in &output.shapes {
+            let egui::epaint::Shape::Mesh(mesh) = &clipped.shape else {
+                panic!("expected continuous Mesh for border");
+            };
+            let count = mesh.vertices.len() / 4;
+            assert!(count >= 64);
+            // Core/glow peak color lives on ring 1 (index i * 4 + 1).
+            // Check every adjacent step including the wrap (last -> 0) has no sudden cut.
+            for i in 0..count {
+                let a = mesh.vertices[i * 4 + 1].color;
+                let b = mesh.vertices[((i + 1) % count) * 4 + 1].color;
+                let dr = (i16::from(a.r()) - i16::from(b.r())).abs();
+                let dg = (i16::from(a.g()) - i16::from(b.g())).abs();
+                let db = (i16::from(a.b()) - i16::from(b.b())).abs();
+                assert!(dr.max(dg).max(db) <= 12, "seam jump at {i}->{}: {a:?} vs {b:?}", (i + 1) % count);
+            }
+        }
     }
 }

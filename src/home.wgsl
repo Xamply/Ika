@@ -188,28 +188,19 @@ fn home_toolbar_icon(ui: vec4<f32>, center: vec2<f32>, kind: u32, tint: vec3<f32
             }
         }
     } else {
-        // Buscar: the lens reveals. A soft light fills the glass from the
-        // rim towards the center like an iris opening, the handle gives a
-        // small recoil, and the light fades as the iris closes again.
-        // A click zooms the lens in and out once (home_controls[4].y).
+        // Buscar: on hover the magnifier swings like a pendulum around its lens (a tilt to the
+        // left, a smaller one back, then rest) and grows a touch; a click gives it a quick nod.
         let t = p.home_controls[6].w;
         let w = p.home_controls[7].w;
         let click = p.home_controls[4].y;
-        let zoom = 1.0 + 0.32 * sin(3.14159 * clamp(click * 1.6, 0.0, 1.0)) * (1.0 - click);
-        let open = sin(3.14159 * clamp(t, 0.0, 1.0)) * w;
-        let recoil = sin(3.14159 * clamp(t * 2.2, 0.0, 1.0)) * w;
-        let m = q / zoom;
-        let lens_c = vec2(-1.8, -1.8);
-        let ring = (abs(length(m - lens_c) - 4.6) - 1.05) * zoom;
-        let handle = (home_line(m, vec2(1.8, 1.8) + vec2(0.9) * recoil, vec2(6.2, 6.2) + vec2(0.9) * recoil) - 1.15) * zoom;
+        let swing = sin(6.2832 * clamp(t, 0.0, 1.0) * 1.5) * exp(-2.6 * clamp(t, 0.0, 1.0)) * w;
+        let nod = sin(3.14159 * clamp(click * 1.6, 0.0, 1.0)) * (1.0 - click);
+        let grow = 1.0 + 0.10 * w * (1.0 - clamp(t, 0.0, 1.0) * 0.4) - 0.08 * nod;
+        let lens_c = vec2(-1.9, -1.9);
+        let m = home_rotate(q - lens_c, -0.42 * swing + 0.25 * nod) / grow + lens_c;
+        let ring = (abs(length(m - lens_c) - 4.4) - 0.6) * grow;
+        let handle = (home_line(m, vec2(1.4, 1.4), vec2(6.3, 6.3)) - 0.6) * grow;
         d = min(ring, handle);
-        // Iris of light inside the glass: an annulus that grows inwards.
-        // Lit between the rim (r = 3.4) and an inner edge that closes towards
-        // the center as the iris opens.
-        let r = length(m - lens_c);
-        let inner = mix(3.4, 0.0, open);
-        let iris = smoothstep(inner - 0.5, inner + 0.5, r) * (1.0 - smoothstep(3.2, 3.6, r));
-        glint = iris * open * 0.55;
     }
     let mask = max(1.0 - smoothstep(-aa, aa, d), extra_tint);
     let lit = over(ui, tint, mask);
@@ -411,7 +402,7 @@ fn home_card(ui: vec4<f32>, pt: vec2<f32>, slot: u32, aa: f32) -> vec4<f32> {
     if selected {
         // The halo widens and brightens towards violet while hovered.
         let halo = exp(-max(d + 1.0, 0.0) * mix(0.30, 0.16, star_shown));
-        out = over(out, mix(vec3(0.0, 0.14, 0.80), vec3(0.42, 0.20, 0.95), star_shown), halo * mix(0.52, 0.78, star_shown));
+        out = over(out, theme_srgb(mix(vec3(0.0, 0.14, 0.80), vec3(0.42, 0.20, 0.95), star_shown)), halo * mix(0.52, 0.78, star_shown));
     }
     if inside <= 0.0 { return out; }
     let custom = info.w > 0u;
@@ -449,8 +440,8 @@ fn home_card(ui: vec4<f32>, pt: vec2<f32>, slot: u32, aa: f32) -> vec4<f32> {
         card = over(card, vec3(0.30, 0.95, 0.63), 1.0 - smoothstep(4.0 - aa, 4.0 + aa, dot));
     }
     if selected {
-        card = over(card, vec3(0.012, 0.29, 0.84), smoothstep(-10.0, -0.1, d) * 0.76);
-        card = over(card, vec3(0.28, 0.52, 1.0), smoothstep(-2.6 - 1.0 * star_shown, 0.0, d) * 0.9);
+        card = over(card, theme_srgb(vec3(0.012, 0.29, 0.84)), smoothstep(-10.0, -0.1, d) * 0.76);
+        card = over(card, theme_srgb(vec3(0.28, 0.52, 1.0)), smoothstep(-2.6 - 1.0 * star_shown, 0.0, d) * 0.9);
         // Exact WebView2 TopRosao gradient: the native atlas contains its
         // original 293 stops, and this reproduces animateTransform's
         // -139 -> 221 degree rotation around (160,96) every 10 seconds.
@@ -460,8 +451,8 @@ fn home_card(ui: vec4<f32>, pt: vec2<f32>, slot: u32, aa: f32) -> vec4<f32> {
         let centered = q - vec2(160.0, 96.0);
         let rotated_x = cos(angle) * centered.x - sin(angle) * centered.y + 160.0;
         let gradient_t = clamp(rotated_x / 320.0, 0.0, 1.0);
-        let stroke = home_sample(vec2(0.0, 2304.0), vec2(1024.0, 1.0),
-            vec2(gradient_t, 0.5)).rgb;
+        let stroke = theme_arc_srgb(home_sample(vec2(0.0, 2304.0), vec2(1024.0, 1.0),
+            vec2(gradient_t, 0.5)).rgb);
         card = over(card, stroke, edge * 0.98);
         if star > 0.001 {
             // Holographic sheen: a soft diagonal band loops across the cover,
@@ -469,7 +460,7 @@ fn home_card(ui: vec4<f32>, pt: vec2<f32>, slot: u32, aa: f32) -> vec4<f32> {
             let loop_x = fract(p.home_controls[8].y / 2.6);
             let band = (q.x - q.y * 0.55) / size.x - mix(-0.5, 1.5, loop_x);
             let sheen = exp(-band * band * 40.0) * 0.16 * star_shown;
-            let tint = home_sample(vec2(0.0, 2304.0), vec2(1024.0, 1.0), vec2(fract(loop_x + q.x / size.x), 0.5)).rgb;
+            let tint = theme_arc_srgb(home_sample(vec2(0.0, 2304.0), vec2(1024.0, 1.0), vec2(fract(loop_x + q.x / size.x), 0.5)).rgb);
             card = over(card, mix(vec3(1.0), tint, 0.5), sheen);
             let first = (q.x - q.y * 0.55) / size.x - mix(-0.5, 1.5, clamp(star, 0.0, 1.0));
             card = over(card, vec3(1.0), exp(-first * first * 30.0) * 0.22 * star_shown * (1.0 - star_shown * 0.7));
@@ -553,8 +544,8 @@ fn draw_home_carousel(pos: vec2<f32>) -> vec4<f32> {
         ui = home_card(ui, pos, slot, aa);
     }
     if total > 1.0 {
-        ui = home_arrow(ui, pos, 0u, aa);
-        ui = home_arrow(ui, pos, 1u, aa);
+        ui = overlay_over(ui, theme_premul(home_arrow(vec4(0.0), pos, 0u, aa)));
+        ui = overlay_over(ui, theme_premul(home_arrow(vec4(0.0), pos, 1u, aa)));
     }
     return ui * p.home_view.w;
 }
@@ -568,7 +559,8 @@ fn draw_home_layers(pos: vec2<f32>, toolbar_pos: vec2<f32>) -> vec4<f32> {
     let search = p.home_toolbar_rects[5];
     let bleed = vec2(p.home_toolbar_view.w);
     if any(q < group.xy - bleed) || any(q > search.xy + search.zw + bleed) { return ui; }
-    return home_toolbar(ui, q, max(0.65, 0.75 / scale));
+    let bar = theme_premul(home_toolbar(vec4(0.0), q, max(0.65, 0.75 / scale))) * p.home_view.w;
+    return overlay_over(ui, bar);
 }
 
 // Section change (home_controls[2]): x = how far Home has left (0..1, may

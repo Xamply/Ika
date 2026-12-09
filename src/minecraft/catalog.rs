@@ -460,6 +460,8 @@ pub(super) fn scan(
         let mut icon_key = String::new();
         let mut java_version: Option<String> = None;
         let mut java_info = String::new();
+        let mut ika_java_info = String::new();
+        let mut override_java_loc: Option<bool> = None;
         let mut total_time_played: Option<u64> = None;
         let mut max_mem_mb: Option<u32> = None;
         let mut external_loader_ver = String::new();
@@ -468,11 +470,16 @@ pub(super) fn scan(
             if let Ok(content) = std::fs::read_to_string(&cfg_file) {
                 for line in content.lines() {
                     let trimmed = line.trim();
-                    if let Some((key, value)) = trimmed.split_once('=')
-                        && matches!(key, "JavaPath" | "JavaVendor" | "JavaVersion")
-                    {
-                        java_info.push_str(value);
-                        java_info.push(' ');
+                    if let Some((key, value)) = trimmed.split_once('=') {
+                        if key == "OverrideJavaLocation" {
+                            override_java_loc = Some(value.trim() == "true");
+                        } else if matches!(key, "IkaJavaVendor" | "IkaJavaRuntime") && !value.trim().is_empty() {
+                            ika_java_info.push_str(value.trim());
+                            ika_java_info.push(' ');
+                        } else if matches!(key, "JavaPath" | "JavaVendor" | "JavaVersion") {
+                            java_info.push_str(value);
+                            java_info.push(' ');
+                        }
                     }
                     if trimmed.starts_with("name=") {
                         let val = trimmed["name=".len()..].trim();
@@ -989,7 +996,15 @@ pub(super) fn scan(
             loader_version,
             icon_path,
             java_version,
-            java_vendor: java_vendor(&java_info),
+            java_vendor: {
+                if !ika_java_info.is_empty() && override_java_loc != Some(true) {
+                    java_vendor(&ika_java_info)
+                } else if override_java_loc == Some(false) {
+                    "Mojang"
+                } else {
+                    java_vendor(&java_info)
+                }
+            },
             total_time_played,
             shader_count,
             resourcepack_count,
@@ -1025,7 +1040,13 @@ pub(super) fn scan(
 
         Some((candidate, score))
     };
-    let read_all: Vec<_> = dirs.par_iter().map(read).collect();
+    let read_all: Vec<_> = if dirs.len() <= 4 {
+        dirs.iter().map(read).collect()
+    } else if let Ok(pool) = rayon::ThreadPoolBuilder::new().num_threads(4).build() {
+        pool.install(|| dirs.par_iter().map(read).collect())
+    } else {
+        dirs.iter().map(read).collect()
+    };
 
     let norm_key = |s: &str| -> String {
         s.split_whitespace()

@@ -105,11 +105,8 @@ fn tab_icon(i: u32, point: vec2<f32>, motion: f32, scale: f32, color: vec3<f32>,
             opacity * p.title_opacity[1].z *
             centered_mask(MANAGER_PLATES[3], pt / mix(0.85, 1.7, split)));
     }
-    let glow_colors = array(vec3(168.0, 85.0, 247.0), vec3(0.0, 245.0, 212.0),
-                            vec3(56.0, 189.0, 248.0), vec3(0.0), vec3(244.0, 114.0, 182.0));
-    let tint = glow_colors[i] / 255.0;
-    let shade = exp(-dot(pt, pt) / 128.0) * glow * 0.16;
-    return over(over(below, tint, shade), color, opacity * centered_mask(TAB_ICONS[i], pt));
+    let _unused_glow = glow;
+    return over(below, color, opacity * centered_mask(TAB_ICONS[i], pt));
 }
 
 fn draw_nav(below: vec4<f32>, xy: vec2<f32>, width: f32, dpi: f32) -> vec4<f32> {
@@ -158,9 +155,9 @@ fn draw_titlebar(xy: vec2<f32>, width: f32, dpi: f32) -> vec4<f32> {
     if xy.y >= 37.0 { edge = title_edge(xy, left); }
     let alpha = coverage(edge, dpi);
     var color = vec4(CHROME_FILL * alpha, alpha);
+    var logo = vec4(0.0);
     if xy.y < 52.0 && (xy.x < left || xy.x >= left + 940.0) {
-        let logo = sprite(LOGO_SPRITE, xy - vec2(16.0, 12.0));
-        color = over(color, logo.rgb, logo.a);
+        logo = sprite(LOGO_SPRITE, xy - vec2(16.0, 12.0));
         color = over(color, LABEL_COLOR, sprite(NAME_SPRITE, xy - vec2(53.0, 15.0)).a);
     }
     if abs(edge) <= 14.0 {
@@ -185,29 +182,40 @@ fn draw_titlebar(xy: vec2<f32>, width: f32, dpi: f32) -> vec4<f32> {
         let point = vec2((slot - 0.5) * 48.0 - right, xy.y - 26.0);
         color = over(color, ink, centered_mask(CONTROL_SPRITES[i], point));
     }
-    return color;
+    var themed = theme_premul(color);
+    if logo.a > 0.0 {
+        themed = over(themed, logo.rgb, logo.a);
+    }
+    return themed;
 }
 
 fn notification_panel(below: vec4<f32>, xy: vec2<f32>, width: f32, dpi: f32) -> vec4<f32> {
     let fade = p.title_phase.w;
     let size = vec2(min(440.0, width - 24.0), 180.0);
-    let origin = vec2(width - 12.0 - size.x, 48.0);
+    let origin = vec2(width - 12.0 - size.x, 58.0);
     let scale = mix(0.98, 1.0, fade);
     let pt = (xy - origin - vec2(0.0, -6.0 * (1.0 - fade)) - size * 0.5) / scale + size * 0.5;
     let d = rounded_distance(pt, size, 14.0);
     if d > 28.0 { return below; }
     var color = over(below, vec3(0.0), fade * 0.45 * gaussian_cdf(-d / 12.0));
     let edge = coverage(d, dpi);
-    if edge <= 0.0 { return color; }
-    color = over(color, vec3(8.0, 8.0, 26.0) / 255.0, edge * fade * 0.94);
-    let border = max(0.0, edge - coverage(d + 1.0, dpi));
-    color = over(color, vec3(139.0, 92.0, 246.0) / 255.0, fade * 0.25 * border);
-    color = over(color, vec3(124.0, 92.0, 255.0) / 255.0, fade * 0.18 * coverage(abs(pt.y - 55.5) - 0.5, dpi));
-    let muted = vec3(125.0, 118.0, 168.0) / 255.0;
-    let links = vec3(184.0, 175.0, 240.0) / 255.0;
-    color = over(color, vec3(1.0), fade * sprite(NOTIFICATION_SPRITES[0], pt - vec2(19.0, 17.0)).a);
-    color = over(color, links, fade * sprite(NOTIFICATION_SPRITES[1], pt - vec2(size.x - 188.0, 17.0)).a);
-    color = over(color, links, fade * sprite(NOTIFICATION_SPRITES[2], pt - vec2(size.x - 66.0, 17.0)).a);
-    color = over(color, muted, fade * sprite(NOTIFICATION_SPRITES[3], pt - vec2(size.x * 0.5 - 14.0, 90.0)).a);
-    return over(color, muted, fade * sprite(NOTIFICATION_SPRITES[4], pt - vec2(size.x * 0.5 - 108.0, 126.0)).a);
+    if edge > 0.0 {
+        color = over(color, CHROME_FILL, edge * fade);
+        color = over(color, vec3(124.0, 92.0, 255.0) / 255.0,
+            edge * fade * 0.18 * coverage(abs(pt.y - 55.5) - 0.5, dpi));
+        let muted = vec3(125.0, 118.0, 168.0) / 255.0;
+        let links = vec3(184.0, 175.0, 240.0) / 255.0;
+        color = over(color, vec3(1.0), edge * fade * sprite(NOTIFICATION_SPRITES[0], pt - vec2(19.0, 17.0)).a);
+        color = over(color, links, edge * fade * sprite(NOTIFICATION_SPRITES[1], pt - vec2(size.x - 188.0, 17.0)).a);
+        color = over(color, links, edge * fade * sprite(NOTIFICATION_SPRITES[2], pt - vec2(size.x - 66.0, 17.0)).a);
+        color = over(color, muted, edge * fade * sprite(NOTIFICATION_SPRITES[3], pt - vec2(size.x * 0.5 - 14.0, 90.0)).a);
+        color = over(color, muted, edge * fade * sprite(NOTIFICATION_SPRITES[4], pt - vec2(size.x * 0.5 - 108.0, 126.0)).a);
+    }
+    if abs(d + 0.5) <= 14.0 {
+        let border_angle = atan2((pt.y - size.y * 0.5) * (size.x / size.y), pt.x - size.x * 0.5) / 6.283185307;
+        let border_color = ramp(border_angle * 2400.0 - p.title_phase.x, 0);
+        let bordered = hairline(color, d + 0.5, border_color, vec2(1.0, 2.1), 0.45, dpi);
+        color = mix(color, bordered, fade);
+    }
+    return theme_premul(color);
 }

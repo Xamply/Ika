@@ -26,6 +26,31 @@ un WebView. Las cinco pestañas animan la selección. Algunas pantallas y el ser
 de notificaciones de la versión WebView2 todavía se están migrando.
 El botón cuadrado abre el selector de monitor con encendido y apagado CRT.
 
+El selector Skwd usa el resorte, la acumulación de rueda y el barrido de
+filtros de [Skwd Wall (79fdbd6)](https://github.com/liixini/skwd-wall/tree/79fdbd6bc43084b38d4388280468c8f4d6f052cc).
+La adaptación al atlas de Ika dibuja tarjetas entrantes y salientes por
+separado. El orden de la barra y el tamaño por vista duran mientras Ika
+está abierto. [Licencia MIT de Skwd Wall](../src/wallpapers/skwd-wall-LICENSE.txt).
+
+Las barras de sonido son una capa del launcher entre el fondo y la interfaz.
+Dos bancos reflejados de 35 barras, inspirados en Cyberpunk T37, interpolan 32
+bandas: graves en los extremos, medios entre ellos y agudos hacia el centro.
+Nacen en el borde inferior detrás del dock y los picos pueden llegar hasta la
+barra de título. Un hilo WASAPI lee la salida predeterminada de Windows y
+publica el espectro al recibir cada bloque. Los filtros de graves siguen la
+energía de cada banda a medida que llegan las muestras y sostienen el nivel
+durante el pequeño valle entre crestas de una misma onda. Medios y agudos usan
+una FFT de 1024 muestras e integran la potencia de cada banda, compartiendo los
+bins que caen en los límites. Todas las bandas ignoran variaciones pequeñas y
+responden más rápido a los cambios grandes. Una pausa breve entre bloques de
+WASAPI conserva la última lectura. Los golpes seguidos mantienen su separación
+y se dibujan con alturas de precisión subpíxel hasta 120 veces por segundo,
+según el monitor. El modo Superponer conserva el detalle del fondo y levanta
+un poco el brillo sobre el negro. El
+difuminado suaviza el contorno de cada barra en la misma pasada. Las barras
+se apagan en silencio y se pausa la captura al ocultar el launcher. El vídeo
+y los controles conservan sus ritmos de dibujo.
+
 En Windows, el launcher recupera las cuentas y la cuenta activa de Ika WebView2
 del perfil de este usuario. Lee una copia temporal de Local Storage e IndexedDB,
 de modo que se puede abrir junto al launcher anterior. Los cambios hechos en la
@@ -92,11 +117,11 @@ HDR ni reenvío de puntero a escenas interactivas.
 
 Esta carpeta contiene el código fuente y un fondo fijo integrado. Para vídeos,
 la carpeta de binarios debe incluir `libmpv-2.dll` junto a `video-mpv.exe`.
-`bridge\\run.py` selecciona ese ejecutable para vídeos y conserva `video.exe`
+`ika-bridge` (`bridge-rs`) selecciona ese ejecutable para vídeos y conserva `video.exe`
 como respaldo diagnóstico. Los headers de libmpv están en
 `bridge/mpv/include`. Para compilar
-en Windows x64 necesitas Rust, Python 3.13+, Git y Visual Studio Build Tools
-con C++.
+en Windows x64 necesitas Rust estable, Git y Visual Studio Build Tools
+con C++ (no requiere Python para ejecutar ni compilar el puente).
 
 Abre **x64 Native Tools Command Prompt for VS** en esta carpeta y ejecuta:
 
@@ -104,8 +129,7 @@ Abre **x64 Native Tools Command Prompt for VS** en esta carpeta y ejecuta:
 git clone --depth 1 --branch v4.0.1 https://github.com/microsoft/Detours.git scratch\we-detours
 bridge\build.cmd scratch\we-detours scratch\we-bridge-bin
 cargo build --release --locked
-python -m pip install "Pillow>=11.3"
-python -B bridge\run.py
+cargo run --release --manifest-path bridge-rs/Cargo.toml
 ```
 
 El lanzador detecta las bibliotecas de Steam, las descargas de Workshop en `media/` y los fondos de
@@ -132,6 +156,13 @@ y opciones. Se guardan el fondo, la playlist y esos ajustes en
 `%LOCALAPPDATA%\IkaNative\wallpapers`.
 **CAMBIAR FONDO** o **N** recorren los fondos compatibles. **BLUR OFF / ON**
 o **Espacio** alterna el desenfoque del panel.
+En **Ajustes de Fondo → Abrir selector Skwd**, el catálogo local pasa a un
+selector que ocupa todo el espacio de Ika. Tiene siete vistas: Slices, Depth,
+Wall, Geometric, Sandy, Card hand y Collection. En Geometric puedes elegir
+hexágonos, triángulos, diamantes o rombos. Usa la rueda o las flechas para
+recorrer los fondos, **M** para cambiar de vista, **G** para cambiar de forma,
+**Enter** para aplicar y **Esc** para volver a Wallpapers. Está inspirado en
+[Skwd Wall](https://github.com/liixini/skwd-wall).
 **Esc** cierra primero el selector y, desde la vista principal, el visor.
 Usa `--scene` para
 añadir carpetas de escenas de Workshop en lugar de Lynae y `--mp4` para
@@ -151,10 +182,12 @@ seleccionar otro fondo, el visor puede mostrar su primer fotograma guardado
 mientras el productor prepara la animación. Si Windows tiene desactivadas las
 animaciones, el cubo queda fijo y se pasa directamente a la interfaz.
 La compilación `--release` trae los shaders FXC precompilados.
-Usa `python -B bridge/run.py --fullscreen` para ocupar todo el monitor
+Usa `cargo run --release --manifest-path bridge-rs/Cargo.toml -- --fullscreen` para ocupar todo el monitor
 principal sin esos controles. Las animaciones de la interfaz y el fondo tienen
-cadencias independientes. Las escenas de Wallpaper Engine usan 60 FPS por
-defecto. Las imágenes fijas se publican una sola vez. Al minimizar, el visor
+cadencias independientes. Al iniciar, las escenas de Wallpaper Engine se
+configuran a 120 FPS si el monitor principal es de 120 Hz o más, y a 60 FPS
+en los demás casos. `--scene-fps 30|60|120` permite forzar el límite.
+Las imágenes fijas se publican una sola vez. Al minimizar, el visor
 deja de dibujar y el productor espera hasta restaurar la ventana.
 
 El modo de vídeo lee el archivo original sin crear copias ni requerir FFmpeg.
@@ -190,7 +223,7 @@ el tamaño. La primera vez se recupera la configuración de WebView2 si está
 disponible. Los cambios se guardan en `%LOCALAPPDATA%\IkaNative\home-clock.json`.
 
 Al pasar el cursor por una tarjeta, la precarga espera una pausa breve; aplicar
-un fondo con clic no espera esa pausa. Si Python se cierra de golpe, el
+un fondo con clic no espera esa pausa. Si el puente (`ika-bridge`) se cierra de golpe, el
 supervisor de cada escena detiene su productor. Para comparar, añade `--gpu-check-renderer` a
 `bridge/verify_gpu.py`: mide en microsegundos la pasada de Inicio y la de
 referencia en cuadros consecutivos. El informe distingue cuadros presentados
@@ -202,12 +235,35 @@ selector de monitor. La apertura arranca en el primer fotograma presentado:
 punto, línea horizontal, destello y despliegue del panel en 760 ms.
 El apagado lleva 420 ms. El fósforo se compone aparte del panel, con las
 texturas de punto y haz tomadas de la versión WebView2. Como en la referencia,
-Wallpapers deja visible el launcher alrededor del panel. El
-selector reutiliza la textura del fondo activo y carga solo las miniaturas
-visibles. Guarda las imágenes de 464 × 320 en PNG sin pérdidas y libera su
-textura al cerrar el panel. Al hacer scroll conserva las miniaturas que siguen
-visibles y solo carga las que entran. Si falta una portada local o es pequeña,
-usa FFmpeg (si está instalado) para extraer un fotograma del vídeo original.
+Wallpapers deja visible el launcher alrededor del panel. Carga miniaturas
+para las tarjetas visibles y dos filas de margen. Los pósteres usan PNG de
+464 × 320 más una banda para títulos. El puente prepara clips de diez segundos
+a 60 FPS y 512 × 352 con FFmpeg. Usa la escena instalada cuando puede
+capturarla y la vista previa del proveedor como respaldo. La captura de escena
+o web envía los cuadros a FFmpeg por una tubería; no crea un archivo RGB
+intermedio. El puente prepara un clip a la vez, para tarjetas visibles o
+cercanas cuando falta la versión en caché. Durante el scroll no inicia trabajos
+nuevos; el clip local ya iniciado puede terminar. Al cerrar, cancela la preparación.
+Las imágenes fijas conservan su póster. Se retienen los clips de la biblioteca
+local mientras haya espacio para prepararlos (entre 6 y 60 MiB por fondo). El
+límite de 6 GiB se aplica aparte a los clips online y a los que ya no se usan.
+
+Cada tarjeta empieza su propio bucle desde el primer cuadro. Los clips se
+guardan como H.264 (`.h264`, Annex B, CRF 26, `ref=1`, sin B-frames, un solo
+fotograma clave): unos 0,5 MB por fondo. El visor lee cada clip entero una vez
+cuando su tarjeta aparece y lo conserva comprimido en RAM mientras sigue visible;
+durante la reproducción no lee el disco. El decodificador de vídeo de la GPU
+decodifica todas las tarjetas con un solo `ID3D12VideoDecoder` sobre el mismo
+dispositivo D3D12 de `wgpu` (`src/catalog_video.rs`): cada cuadro solo pasa la
+referencia anterior de su clip, así que las tarjetas no se mezclan. Una cola de
+copia pasa cada cuadro a texturas R8/RG8 que WGSL convierte a color (BT.709);
+el shader no indexa capas de una vista NV12 porque el driver de NVIDIA devuelve
+texeles erróneos fuera de la capa 0. Nada pasa por el procesador. Las tarjetas
+que aún no tienen `.h264` siguen mostrando su `.ikc` o `.hapq` anterior
+(`src/catalog_clips.rs`) mientras el puente las convierte, una a la vez, y
+borra el archivo antiguo al terminar. Si la GPU no decodifica H.264 en D3D12,
+esas tarjetas muestran su póster. Al cerrar el panel se liberan clips,
+decodificador y texturas.
 La geometría y los iconos fijos se guardan en un atlas con
 `node tools/dock-reference.cjs RUTA_LEGACY` y `python tools/pack_dock.py`; el visor no
 ejecuta un navegador. Los enlaces sociales funcionan; las acciones de
@@ -354,7 +410,7 @@ nueva sin cerrarla:
 
 ```powershell
 cargo build --release --locked --target-dir target/titlebar-validation
-python -B bridge/run.py --viewer target/titlebar-validation/release/ika-wgpu-wallpaper-bridge.exe
+python -B bridge/run.py --viewer target/titlebar-validation/release/ika-launcher.exe
 ```
 
 `node tools/titlebar-reference.cjs RUTA_LEGACY` extrae los recursos de la
@@ -422,7 +478,7 @@ Para comprobar la interfaz con el catálogo local sin mover el ratón, el
 visor puede generar una captura antes y después de avanzar en el carrusel:
 
 ```powershell
-target/release/ika-wgpu-wallpaper-bridge.exe --home-proof scratch/home-proof
+target/release/ika-launcher.exe --home-proof scratch/home-proof
 ```
 
 `cargo test --release -- --include-ignored --nocapture` comprueba además el
@@ -437,7 +493,7 @@ Para medir el arranque de una instancia instalada (preparación, ventana y
 pantalla de título) y cerrarla después:
 
 ```powershell
-$env:IKA_BENCH='nombre-de-carpeta'; cargo test --release --bin ika-wgpu-wallpaper-bridge bench_launch -- --ignored --nocapture
+$env:IKA_BENCH='nombre-de-carpeta'; cargo test --release --bin ika-launcher bench_launch -- --ignored --nocapture
 ```
 
 ### IkaBoost (Forge 1.20.1)

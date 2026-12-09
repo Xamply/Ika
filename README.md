@@ -6,7 +6,7 @@
 
 Rust · wgpu · winit · DirectX 12
 
-![Versión](https://img.shields.io/badge/versión-1.6.0--alpha-7c5cff)
+![Versión](https://img.shields.io/badge/versión-1.6.1--alpha-7c5cff)
 ![Plataforma](https://img.shields.io/badge/plataforma-Windows%20x64-0078d4)
 ![Rust](https://img.shields.io/badge/Rust-2024-dea584)
 
@@ -95,18 +95,17 @@ que tenía la 1.5.7. Pendiente de migrar, en este orden:
 
 ## Compilar
 
-**Requisitos:** Windows 10/11 x64, Rust estable, Python 3.13+, Git y
+**Requisitos:** Windows 10/11 x64, Rust estable, Git y
 Visual Studio Build Tools con C++.
 
 ```powershell
 git clone https://github.com/Xamply/Ika.git
 cd Ika
-python -m pip install "Pillow>=11.3"
-python -B bridge\run.py
+cargo run --release --manifest-path bridge-rs/Cargo.toml
 ```
 
-`run.py` compila lo que haya cambiado y después abre el launcher, como
-`npm run tauri dev`. Si la compilación falla, no abre nada. Para vídeo,
+`ika-bridge` (`bridge-rs`) compila lo que haya cambiado y después abre el launcher,
+como `npm run tauri dev`. Si la compilación falla, no abre nada. Para vídeo,
 `scratch\we-bridge-bin` necesita además `libmpv-2.dll` y `d3dcompiler_43.dll`.
 
 **CurseForge:** la búsqueda de CurseForge necesita una API key propia. Copia

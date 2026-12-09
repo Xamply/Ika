@@ -26,7 +26,7 @@ def prove_switches(playlist, soak, *, fullscreen=False):
     def active():
         (hwnd,) = windows_on_display(viewer.pid)
         assert not windows_on_display(playlist.worker.process.pid, playlist.worker.pid)
-        assert title(hwnd) == f'Ika wgpu - {playlist.items[playlist.index].title}'
+        assert title(hwnd) == f'Ika Wallpaper - {playlist.items[playlist.index].name.strip()}'
         assert bool(USER32.IsZoomed(hwnd)) != fullscreen, 'Unexpected Win32 startup window state'
         return hwnd
 

@@ -38,6 +38,7 @@ pub const MORE: usize = 4;
 pub const PROFILE: usize = 5;
 pub const PREFERENCES: usize = 6;
 pub const FRIENDS: usize = 7;
+pub const GROUPS: usize = 8;
 const COUNT: usize = 13;
 const IN_OUT: [f32; 4] = [0.42, 0.0, 0.58, 1.0];
 use play::{POP, PRESS};
@@ -54,7 +55,7 @@ impl Geometry {
         let (w, h) = (size.width as f32, size.height as f32);
         // The center cluster and both trays fit without overlapping. On a
         // narrow restored window preserve their proportions as one group.
-        let scale = (window.scale_factor() as f32)
+        let scale = crate::ui_scale(window)
             .min(w / 2160.0)
             .min(h / 560.0)
             .max(f32::EPSILON);
@@ -98,6 +99,98 @@ pub fn reserved_height(window: &Window) -> f32 {
     190.0 * Geometry::new(window).scale
 }
 
+pub fn scale_logical(window: &Window) -> f32 {
+    Geometry::new(window).scale / crate::ui_scale(window)
+}
+
+/// Top Y of the dock's opaque silhouette in the 340 px virtual dock canvas
+/// at distance `dx` from window center (`render.wgsl` `dock_wing` + `DOCK_CHASSIS`).
+fn top_canvas_y(dx: f32) -> f32 {
+    if dx <= 414.0 {
+        159.0
+    } else if dx < 462.0 {
+        // the chassis' shoulder is curved: its top in 4 px steps, measured on the dock atlas
+        const T: [f32; 13] = [159.0, 162.0, 166.0, 170.0, 175.0, 180.0, 185.0, 189.0, 193.0, 196.0, 199.0, 200.5, 201.0];
+        let f = ((dx - 414.0) / 4.0).clamp(0.0, 12.0);
+        let i = (f as usize).min(11);
+        T[i] + (T[i + 1] - T[i]) * (f - i as f32)
+    } else if dx <= 821.65 {
+        201.0
+    } else if dx < 863.90 {
+        201.0 - (dx - 821.65) * ((201.0 - 164.7838) / 42.25)
+    } else {
+        164.7838
+    }
+}
+
+/// Computes `(top, bottom)` logical-pixel column pairs spanning `bounds` from `top_y`
+/// down to the exact 5-segment dock silhouette, shared by both egui scrims and GPU blur.
+pub fn backdrop_strip_columns(
+    bounds: egui::Rect,
+    window: &Window,
+    top_y: f32,
+) -> Vec<(egui::Pos2, egui::Pos2)> {
+    if !bounds.is_positive() || top_y >= bounds.bottom() {
+        return Vec::new();
+    }
+    let geo = Geometry::new(window);
+    let d = geo.scale / crate::ui_scale(window);
+    let cx = bounds.center().x;
+    let win_h = bounds.bottom();
+
+    let mut xs = Vec::with_capacity(12);
+    xs.push(bounds.left());
+    let shoulder = (0..=12).map(|k| 414.0 + 4.0 * k as f32);
+    let mut stops: Vec<f32> = shoulder.chain([0.0, 821.65, 863.90]).collect();
+    stops.extend(stops.clone().into_iter().filter(|d| *d > 0.0).map(|d| -d));
+    for dx in stops {
+        let x = cx + dx * d;
+        if x > bounds.left() + 0.5 && x < bounds.right() - 0.5 {
+            xs.push(x);
+        }
+    }
+    xs.push(bounds.right());
+    xs.sort_by(|a, b| a.total_cmp(b));
+
+    xs.into_iter()
+        .map(|x| {
+            let dx = (x - cx).abs() / d.max(1e-4);
+            let bot_y =
+                (win_h - (340.0 - top_canvas_y(dx)) * d + 1.0).clamp(top_y, bounds.bottom());
+            (egui::pos2(x, top_y), egui::pos2(x, bot_y))
+        })
+        .collect()
+}
+
+/// Fills a dark overlay veil from `top_y` straight down to the exact dock contour,
+/// leaving no un-darkened bright strip above the side trays or bevels.
+pub fn paint_backdrop_above_dock(
+    painter: &egui::Painter,
+    bounds: egui::Rect,
+    window: &Window,
+    top_y: f32,
+    color: egui::Color32,
+) {
+    if color.a() == 0 {
+        return;
+    }
+    let columns = backdrop_strip_columns(bounds, window, top_y);
+    if columns.len() < 2 {
+        return;
+    }
+    let mut mesh = egui::Mesh::default();
+    for (top, bot) in &columns {
+        mesh.colored_vertex(*top, color);
+        mesh.colored_vertex(*bot, color);
+    }
+    for i in 0..columns.len() - 1 {
+        let a = (i * 2) as u32;
+        mesh.add_triangle(a, a + 1, a + 2);
+        mesh.add_triangle(a + 1, a + 3, a + 2);
+    }
+    painter.add(egui::Shape::mesh(mesh));
+}
+
 pub fn hairline_height(window: &Window) -> f32 {
     // Match the outer horizontal part of dock_wing, in the same 340px canvas.
     // Leave one physical pixel for the lit edge in front of the Home panels.
@@ -108,7 +201,7 @@ pub fn hairline_height(window: &Window) -> f32 {
 pub fn profile_rect(window: &Window) -> ([f32;4], f32) {
     let g = Geometry::new(window);
     let [x,y,w,h] = g.rect(PROFILE);
-    let d = g.scale / window.scale_factor() as f32;
+    let d = g.scale / crate::ui_scale(window);
     ([x*d,(y+g.height-340.)*d,w*d,h*d],d)
 }
 
@@ -119,13 +212,13 @@ pub fn profile_rect(window: &Window) -> ([f32;4], f32) {
 pub fn button_top(window: &Window, i: usize) -> (f32, f32) {
     let g = Geometry::new(window);
     let [x, y, w, _] = g.rect(i);
-    let d = g.scale / window.scale_factor() as f32;
+    let d = g.scale / crate::ui_scale(window);
     ((x + w * 0.5) * d, (y + g.height - 340.0) * d)
 }
 
 pub fn canvas_to_logical(window: &Window, x: f32, y: f32) -> (f32, f32, f32) {
     let g = Geometry::new(window);
-    let d = g.scale / window.scale_factor() as f32;
+    let d = g.scale / crate::ui_scale(window);
     let x = x + (g.width - 2560.0) * 0.5;
     (x * d, (y + g.height - 340.0) * d, d)
 }

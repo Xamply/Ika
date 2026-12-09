@@ -197,6 +197,25 @@ impl Collection {
         !self.favorites.is_empty()
     }
 
+    pub fn is_favorite(&self, path: &str) -> bool {
+        self.favorites.contains(&path_key(path))
+    }
+
+    pub fn favorites(&self) -> impl Iterator<Item = &String> {
+        self.favorites.iter()
+    }
+
+    /// Shared with the Gestor de Instancia (one list of favourites, as in WebView2).
+    pub fn toggle_favorite(&mut self, path: &str) -> bool {
+        let key = path_key(path);
+        let on = !self.favorites.remove(&key);
+        if on {
+            self.favorites.insert(key);
+        }
+        self.save_favorites();
+        on
+    }
+
     fn save_favorites(&mut self) {
         self.saved_favorites = true;
         let Some(path) = &self.favorites_path else {
@@ -818,7 +837,15 @@ fn add_slot(p: &Painter, r: Rect, opacity: f32) {
     );
 }
 
-fn selected_border(p: &Painter, r: Rect, time: f32, opacity: f32) {
+/// Mi Colección's selected tile, for the desktop grid too: the blue and pink glows behind the
+/// square and the TopRosao gradient border turning once every 10 s. `under` draws the glows
+/// (before the icon), then `selected_border` goes over it.
+pub(crate) fn selected_glow(p: &Painter, r: Rect, opacity: f32) {
+    p.add(egui::epaint::RectShape::filled(r, 0, Color::from_rgba_unmultiplied(0, 48, 228, 176).gamma_multiply(opacity)).with_blur_width(13.));
+    p.add(egui::epaint::RectShape::filled(r, 0, Color::from_rgba_unmultiplied(255, 78, 210, 92).gamma_multiply(opacity)).with_blur_width(7.));
+}
+
+pub(crate) fn selected_border(p: &Painter, r: Rect, time: f32, opacity: f32) {
     static RAMP: OnceLock<Vec<[u8; 3]>> = OnceLock::new();
     let colors = RAMP.get_or_init(|| {
         image::load_from_memory(include_bytes!("../home/gradient.png"))
@@ -885,14 +912,13 @@ fn truncate_with_font(p: &Painter, r: Rect, text: &str, font: FontId, color: Col
     );
 }
 
-fn outline(p: &Painter, r: Rect, radius: u8, color: Color) {
-    p.rect_stroke(r, radius, Stroke::new(1., color), StrokeKind::Inside);
+/// The sliding panels have no thin borders: this draws nothing (kept so the call sites read
+/// as before).
+fn outline(_p: &Painter, _r: Rect, _radius: u8, _color: Color) {
 }
 
 fn magnifier(p: &Painter, center: Pos2, color: Color) {
-    let s = Stroke::new(1.35, color);
-    p.circle_stroke(center - vec2(1.1, 1.1), 4.1, s);
-    p.line_segment([center + vec2(2.2, 2.2), center + vec2(5.4, 5.4)], s);
+    crate::search_icon::draw(p, center, 13., color);
 }
 
 fn folder_icon(p: &Painter, c: Pos2, color: Color) {

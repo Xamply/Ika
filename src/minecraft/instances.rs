@@ -31,6 +31,7 @@ pub struct Draft {
     pub icon: Option<PathBuf>,
     pub cover_preset: Option<String>,
     pub icon_preset: Option<String>,
+    pub ika_boost: Option<bool>,
 }
 
 impl Draft {
@@ -49,6 +50,7 @@ impl Draft {
             icon: None,
             cover_preset: None,
             icon_preset: None,
+            ika_boost: None,
         };
         if let Some(source) = source {
             draft.name.clone_from(&source.name);
@@ -70,6 +72,11 @@ impl Draft {
                 .get("JvmArgs")
                 .map(|s| engine::unescape_ini(s))
                 .unwrap_or_default();
+            draft.ika_boost = match cfg.get("IkaBoost").map(String::as_str) {
+                Some("true") => Some(true),
+                Some("false") => Some(false),
+                _ => None,
+            };
             if let (Some(vendor), Some(major)) = (
                 cfg.get("IkaJavaVendor").filter(|v| !v.is_empty()),
                 cfg.get("IkaJavaMajor").and_then(|v| v.parse::<u32>().ok()),
@@ -85,6 +92,18 @@ impl Draft {
             }
         }
         draft
+    }
+
+    pub fn boost_supported(&self) -> bool {
+        matches!(self.loader.as_str(), "Forge" | "NeoForge")
+    }
+
+    pub fn boost_default(&self) -> bool {
+        self.version == "1.20.1" && self.loader == "Forge"
+    }
+
+    pub fn boost_active(&self) -> bool {
+        self.boost_supported() && self.ika_boost.unwrap_or_else(|| self.boost_default())
     }
 }
 
@@ -402,6 +421,13 @@ fn save_inner(
             ),
         ]);
     }
+    if original.is_none_or(|(_, old)| old.ika_boost != draft.ika_boost) {
+        if let Some(enabled) = draft.ika_boost {
+            fields.push(("IkaBoost", enabled.to_string()));
+        } else if original.is_some() {
+            fields.push(("IkaBoost", String::new()));
+        }
+    }
     if let Some(installation) = &installation {
         fields.extend(
             installation
@@ -649,5 +675,41 @@ mod tests {
         assert!(archive.by_name("mmc-pack.json").is_ok());
         assert!(archive.by_name(".minecraft/mods/test.jar").is_ok());
         assert!(archive.by_name(".minecraft/saves/world.txt").is_err());
+    }
+
+    #[test]
+    fn ika_boost_round_trip_and_default() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("ForgePack");
+        fs::create_dir_all(root.join(".minecraft/mods")).unwrap();
+        fs::write(root.join("instance.cfg"), "name=ForgePack
+").unwrap();
+        fs::write(
+            root.join("mmc-pack.json"),
+            r#"{"formatVersion":1,"components":[{"uid":"net.minecraft","version":"1.20.1"},{"uid":"net.minecraftforge","version":"47.4.20"}]}"#,
+        )
+        .unwrap();
+        let instance = super::super::catalog::scan(&[temp.path().to_path_buf()], &[])
+            .pop()
+            .unwrap();
+        let old = Draft::new(Some(&instance));
+        assert_eq!(old.ika_boost, None);
+        assert!(old.boost_supported());
+        assert!(old.boost_active());
+
+        let mut off = old.clone();
+        off.ika_boost = Some(false);
+        assert!(!off.boost_active());
+        save(&off, Some((&instance, &old))).unwrap();
+        assert_eq!(engine::read_cfg(&root)["IkaBoost"], "false");
+        let reloaded = Draft::new(Some(&instance));
+        assert_eq!(reloaded.ika_boost, Some(false));
+        assert!(!reloaded.boost_active());
+
+        let mut on = reloaded.clone();
+        on.ika_boost = Some(true);
+        save(&on, Some((&instance, &reloaded))).unwrap();
+        assert_eq!(engine::read_cfg(&root)["IkaBoost"], "true");
+        assert_eq!(Draft::new(Some(&instance)).ika_boost, Some(true));
     }
 }

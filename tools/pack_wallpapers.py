@@ -55,12 +55,12 @@ def populate(add):
         ImageDraw.Draw(im).text((2, 20), label, font=f, fill='white', anchor='ls')
         add(f'wp_{name}', im, (0, 0))
 
-    glyphs = Image.new('RGBA', (16 * 12, 14 * 18))
+    glyphs = Image.new('RGBA', (16 * 16, 14 * 18))
     draw = ImageDraw.Draw(glyphs)
     f = font(13)
     for code in range(32, 256):
         i = code - 32
-        draw.text((i % 16 * 12 + 1, i // 16 * 18 + 13), chr(code), font=f,
+        draw.text((i % 16 * 16 + 1, i // 16 * 18 + 13), chr(code), font=f,
                   fill='white', anchor='ls')
     add('wp_glyphs', glyphs, (0, 0), trim=False)
     widths = [str(max(3, round(f.getlength(chr(code))))) for code in range(32, 256)]

@@ -163,7 +163,11 @@ fn download_all(
         .filter(|d| seen.insert(d.path.clone()))
         .collect();
     let pending: Vec<Download> = if unique.len() > 32 {
-        unique.into_par_iter().filter(|d| !d.satisfied()).collect()
+        if let Ok(pool) = rayon::ThreadPoolBuilder::new().num_threads(4).build() {
+            pool.install(|| unique.into_par_iter().filter(|d| !d.satisfied()).collect())
+        } else {
+            unique.into_iter().filter(|d| !d.satisfied()).collect()
+        }
     } else {
         unique.into_iter().filter(|d| !d.satisfied()).collect()
     };
@@ -674,7 +678,7 @@ fn native_classifier(lib: &Value) -> Option<String> {
 // Instance files
 // ---------------------------------------------------------------------------------------
 
-pub(super) fn read_cfg(inst_dir: &Path) -> HashMap<String, String> {
+pub(crate) fn read_cfg(inst_dir: &Path) -> HashMap<String, String> {
     let mut map = HashMap::new();
     if let Ok(text) = std::fs::read_to_string(inst_dir.join("instance.cfg")) {
         for line in text.lines() {
@@ -687,7 +691,7 @@ pub(super) fn read_cfg(inst_dir: &Path) -> HashMap<String, String> {
 }
 
 /// Game root: ".minecraft" or "minecraft" if present, Battly root if instance.json/mods in root, else ".minecraft".
-pub(super) fn game_dir(inst_dir: &Path) -> PathBuf {
+pub(crate) fn game_dir(inst_dir: &Path) -> PathBuf {
     let dot = inst_dir.join(".minecraft");
     let plain = inst_dir.join("minecraft");
     if dot.is_dir() {
@@ -1204,7 +1208,8 @@ fn skin_agent(root: &Path, agent: &ureq::Agent, name: &str, uuid: &str, skin: su
             f.persist(path).map_err(|e|e.error.to_string())?;
         }
     }
-    let url = super::skin_server::register(name, uuid, skin.png, skin.slim)?;
+    let cape = crate::profile::active_cape_png(name);
+    let url = super::skin_server::register(name, uuid, skin.png, skin.slim, cape)?;
     Ok(format!("-javaagent:{}={url}",jar.display()))
 }
 
@@ -1285,26 +1290,30 @@ fn boost_agent(
     walk(&gdir.join("defaultconfigs"), &mut files);
     files.sort();
     // Configs are rewritten (same content, new mtime) on every launch: hash contents.
-    let config_hashes: Vec<String> = files
-        .par_iter()
-        .map(|p| {
-            let mut bytes = std::fs::read(p).unwrap_or_default();
-            // Several mods rewrite their config on every launch: Java .properties put the
-            // date in a comment and hash-map based writers reorder keys. Hash the sorted
-            // non-comment lines so only real value changes invalidate the cache.
-            if let Ok(text) = std::str::from_utf8(&bytes) {
-                let props = p.extension().is_some_and(|e| e == "properties");
-                let mut lines: Vec<&str> = text
-                    .lines()
-                    .map(|l| l.trim_end().trim_end_matches(','))
-                    .filter(|l| !(props && (l.starts_with('#') || l.starts_with('!'))))
-                    .collect();
-                lines.sort_unstable();
-                bytes = lines.join("\n").into_bytes();
-            }
-            format!("{}={:x}", p.strip_prefix(gdir).unwrap_or(p).display(), Sha256::digest(&bytes))
-        })
-        .collect();
+    let hash_cfg = |p: &PathBuf| {
+        let mut bytes = std::fs::read(p).unwrap_or_default();
+        // Several mods rewrite their config on every launch: Java .properties put the
+        // date in a comment and hash-map based writers reorder keys. Hash the sorted
+        // non-comment lines so only real value changes invalidate the cache.
+        if let Ok(text) = std::str::from_utf8(&bytes) {
+            let props = p.extension().is_some_and(|e| e == "properties");
+            let mut lines: Vec<&str> = text
+                .lines()
+                .map(|l| l.trim_end().trim_end_matches(','))
+                .filter(|l| !(props && (l.starts_with('#') || l.starts_with('!'))))
+                .collect();
+            lines.sort_unstable();
+            bytes = lines.join("\n").into_bytes();
+        }
+        format!("{}={:x}", p.strip_prefix(gdir).unwrap_or(p).display(), Sha256::digest(&bytes))
+    };
+    let config_hashes: Vec<String> = if files.len() <= 8 {
+        files.iter().map(hash_cfg).collect()
+    } else if let Ok(pool) = rayon::ThreadPoolBuilder::new().num_threads(4).build() {
+        pool.install(|| files.par_iter().map(hash_cfg).collect())
+    } else {
+        files.iter().map(hash_cfg).collect()
+    };
     let mut h = Sha256::new();
     let mut manifest = String::new();
     // Bump when the agent changes what ends up in the class cache (not for

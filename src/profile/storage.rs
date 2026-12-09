@@ -199,6 +199,11 @@ pub(super) fn save_crop(crop: Crop) -> Result<(), String> {
     let bytes = serde_json::to_vec(&crop.sanitized()).map_err(|e| e.to_string())?;
     save_native("profile-cover-crop.json", &bytes)
 }
+pub(super) fn clear_cover() -> Result<(), String> {
+    let _ = fs::remove_file(native_dir().join("profile-covers/selected.json"));
+    let _ = fs::remove_file(native_dir().join("profile-cover-crop.json"));
+    Ok(())
+}
 #[derive(Clone, Copy, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub(super) struct PreferencesGeometry {
@@ -243,11 +248,15 @@ pub(super) struct Data {
     pub clock_style: crate::home_widgets::Style,
     pub clock_24h: bool,
     pub favorites: Vec<String>,
+    /// WebView2 `modcomparer_launched_recents`: instances launched from the launcher.
+    pub launched: Vec<String>,
     /// WebView2 `modcomparer_custom_instance_icons`: instance path, folder or
     /// name to an icon URL (an asset file, a data URL or a web image).
     pub instance_icons: BTreeMap<String, String>,
     pub friends_autoaccept: bool,
     pub preferences_geometry: PreferencesGeometry,
+    pub webview_ui_keys: BTreeMap<String, String>,
+    pub server_catalog: Option<String>,
     pub error: Option<String>,
     pub edits: Edits,
 }
@@ -401,15 +410,78 @@ pub(super) fn data_url(s: &str, limit: usize) -> Option<Vec<u8>> {
         .filter(|b| b.len() <= limit)
 }
 pub(super) fn rgba(bytes: &[u8], max: u32) -> Option<image::RgbaImage> {
-    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
-        .with_guessed_format()
-        .ok()?;
-    let mut limits = image::Limits::default();
-    limits.max_image_width = Some(max);
-    limits.max_image_height = Some(max);
-    limits.max_alloc = Some(u64::from(max) * u64::from(max) * 8);
-    reader.limits(limits);
-    Some(reader.decode().ok()?.into_rgba8())
+    if let Ok(mut reader) = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format() {
+        let mut limits = image::Limits::default();
+        limits.max_image_width = Some(max);
+        limits.max_image_height = Some(max);
+        limits.max_alloc = Some(u64::from(max) * u64::from(max) * 8);
+        reader.limits(limits);
+        if let Ok(img) = reader.decode() {
+            return Some(img.into_rgba8());
+        }
+    }
+    decode_wic_rgba(bytes, max)
+}
+
+/// Decodes formats not compiled into the `image` crate (notably AVIF uploaded by
+/// the WebView2/Comparer-RAM client) using Windows Imaging Component (WIC).
+#[cfg(windows)]
+fn decode_wic_rgba(bytes: &[u8], max: u32) -> Option<image::RgbaImage> {
+    use windows::Win32::Graphics::Imaging::{
+        CLSID_WICImagingFactory, GUID_WICPixelFormat32bppRGBA, IWICImagingFactory,
+        WICBitmapDitherTypeNone, WICBitmapPaletteTypeCustom, WICDecodeMetadataCacheOnDemand,
+    };
+    use windows::Win32::System::Com::{
+        CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
+    };
+    if bytes.is_empty() || bytes.len() > 16 * 1024 * 1024 {
+        return None;
+    }
+    unsafe {
+        let hr = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let need_uninit = hr.is_ok();
+        let res = (|| -> Option<image::RgbaImage> {
+            let factory: IWICImagingFactory =
+                CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
+            let stream = factory.CreateStream().ok()?;
+            stream.InitializeFromMemory(bytes).ok()?;
+            let decoder = factory
+                .CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand)
+                .ok()?;
+            let frame = decoder.GetFrame(0).ok()?;
+            let mut w = 0u32;
+            let mut h = 0u32;
+            frame.GetSize(&mut w, &mut h).ok()?;
+            if w == 0 || h == 0 || w > max || h > max {
+                return None;
+            }
+            let converter = factory.CreateFormatConverter().ok()?;
+            converter
+                .Initialize(
+                    &frame,
+                    &GUID_WICPixelFormat32bppRGBA,
+                    WICBitmapDitherTypeNone,
+                    None,
+                    0.0,
+                    WICBitmapPaletteTypeCustom,
+                )
+                .ok()?;
+            let stride = w.checked_mul(4)?;
+            let total = (stride as usize).checked_mul(h as usize)?;
+            let mut buf = vec![0u8; total];
+            converter.CopyPixels(std::ptr::null(), stride, &mut buf).ok()?;
+            image::RgbaImage::from_raw(w, h, buf)
+        })();
+        if need_uninit {
+            CoUninitialize();
+        }
+        res
+    }
+}
+
+#[cfg(not(windows))]
+fn decode_wic_rgba(_bytes: &[u8], _max: u32) -> Option<image::RgbaImage> {
+    None
 }
 fn skin(bytes: Vec<u8>, slim: bool) -> Option<Skin> {
     if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
@@ -445,6 +517,9 @@ fn decode_local(k: &[u8], v: &[u8]) -> Option<(String, String, String)> {
             | "ika_custom_cover_bg"
             | "ika_custom_cover_pos"
             | "modcomparer_custom_instance_icons"
+            | "modcomparer_favorites"
+            | "modcomparer_launched_recents"
+            | "ika_server_catalog"
     ) && !key.starts_with("ika_minotar_skin_")
         && !key.starts_with("modcomparer_custom_skins_")
     {
@@ -895,12 +970,22 @@ pub(super) fn load() -> Data {
             .get("modcomparer_favorites")
             .and_then(|s| serde_json::from_str(s).ok())
             .unwrap_or_default(),
+        launched: keys
+            .get("modcomparer_launched_recents")
+            .and_then(|s| serde_json::from_str(s).ok())
+            .unwrap_or_default(),
         instance_icons: keys
             .get("modcomparer_custom_instance_icons")
             .and_then(|s| serde_json::from_str(s).ok())
             .unwrap_or_default(),
         preferences_geometry: PreferencesGeometry::load(&keys),
+        webview_ui_keys: keys
+            .iter()
+            .filter(|(k, _)| k.starts_with("ika_"))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect(),
         friends_autoaccept: keys.get("ika_friends_autoaccept").is_some_and(|s| s != "0"),
+        server_catalog: keys.get("ika_server_catalog").cloned(),
         error: if origin_found { None } else { error },
         edits,
     }

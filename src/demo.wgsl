@@ -3,6 +3,8 @@ struct TubeLayers {
     flash: vec4<f32>,
     beam: vec4<f32>,
     dot: vec4<f32>,
+    motion: vec4<f32>,
+    poly: array<vec4<f32>, 3>,
 };
 
 struct PlayFrame {
@@ -45,6 +47,8 @@ struct Params {
     dock_pulse: vec4<f32>,
     dock_label: vec4<f32>,
     play: PlayFrame,
+    audio_bar_view: vec4<f32>,
+    audio_bands: array<vec4<f32>, 9>,
     wall_rect: vec4<f32>,
     wall_crt: TubeLayers,
     wall_fade: vec4<f32>,
@@ -56,20 +60,29 @@ struct Params {
     wall_glows: vec4<u32>,
     wall_sources: vec4<u32>,
     wall_scrollbar: vec4<f32>,
+    wall_fx: array<vec4<f32>, 4>, // [t, on, glow, -], [ember, seed], reserved
     home_view: vec4<f32>,
     home_state: vec4<f32>,
     home_toolbar: vec4<f32>, // filter left and width, create icon motion and tint
     home_toolbar_view: vec4<f32>, // center, scale, bleed
     home_toolbar_rects: array<vec4<f32>, 6>,
     home_phase: vec4<f32>, // status clock, create border phase, active filter, reserved
+    theme: array<vec4<f32>, 2>,
     home_rects: array<vec4<f32>, 5>,
     home_images: array<vec4<u32>, 5>,
     home_controls: array<vec4<f32>, 10>, // arrows, section change, toolbar hover, search reveal, side card hover, icon clocks, icon pose weights, selected card hover
     home_text: array<HomeText, 18>,
-    wall_rows: array<vec4<u32>, 74>,
-    wall_words: array<vec4<u32>, 148>,
-    wall_advances: array<vec4<u32>, 148>,
+    wall_rows: array<vec4<u32>, 146>,
+    wall_words: array<vec4<u32>, 292>,
+    wall_advances: array<vec4<u32>, 292>,
     wall_sizes: array<vec4<u32>, 8>,
+    skwd_meta: vec4<u32>,
+    skwd_chrome: vec4<u32>,
+    skwd_fx: vec4<f32>,
+    skwd_bar: array<vec4<f32>, 28>,
+    skwd_rects: array<vec4<f32>, 42>,
+    skwd_poses: array<vec4<f32>, 42>,
+    skwd_art: array<vec4<u32>, 42>,
 };
 
 @group(0) @binding(0) var<uniform> p: Params;
@@ -78,6 +91,9 @@ struct Params {
 @group(0) @binding(3) var effect_masks: texture_2d_array<f32>;
 @group(0) @binding(7) var outgoing_wallpaper: texture_2d<f32>;
 @group(0) @binding(13) var glass_blurred: texture_2d<f32>;
+// Wallpaper transition maps from bridge/wallfx.py (numbers, not colours).
+@group(0) @binding(14) var fx_field: texture_2d<f32>;
+@group(0) @binding(15) var fx_line: texture_2d<f32>;
 
 @vertex
 fn vertex(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
@@ -179,21 +195,146 @@ fn cover_scale(view_aspect: f32, wallpaper_aspect: f32) -> vec2<f32> {
     return min(vec2(1.0), vec2(ratio, 1.0 / ratio));
 }
 
+fn wallpaper_uv(xy: vec2<f32>) -> vec2<f32> {
+    if p.motion[7].w > 0.5 && p.motion[6].x > 0.0 {
+        return xy * p.motion[6].xy + p.motion[6].zw;
+    }
+    let cover = cover_scale(p.screen.x / p.screen.y, p.screen.z);
+    return (xy / p.screen.xy - 0.5) * cover + 0.5;
+}
+
+fn outgoing_uv(uv: vec2<f32>, view_aspect: f32) -> vec2<f32> {
+    if p.motion[5].x > 0.0 && p.motion[6].x > 0.0 {
+        let screen_xy = (uv - p.motion[6].zw) / p.motion[6].xy;
+        return clamp(screen_xy * p.motion[5].xy + p.motion[5].zw, vec2(0.0), vec2(1.0));
+    }
+    let old_scale = cover_scale(view_aspect, p.motion[7].y);
+    let current_scale = cover_scale(view_aspect, p.screen.z);
+    return 0.5 + (uv - 0.5) * (old_scale / current_scale);
+}
+
 fn shared_cover_rgb(uv: vec2<f32>, view_aspect: f32) -> vec3<f32> {
     var current = textureSampleLevel(atlas, smooth_sampler, clamp(uv, vec2(0.0), vec2(1.0)), 0.0).rgb;
-    let old_weight = p.motion[7].x;
+    var old_weight = p.motion[7].x;
     if old_weight > 0.0 {
-        let old_scale = cover_scale(view_aspect, p.motion[7].y);
-        let current_scale = cover_scale(view_aspect, p.screen.z);
-        let old_uv = 0.5 + (uv - 0.5) * (old_scale / current_scale);
-        let old = textureSampleLevel(outgoing_wallpaper, smooth_sampler, old_uv, 0.0).rgb;
+        if p.wall_fx[0].y > 0.5 {
+            // Small previews (the catalog card) get a plain crossfade over
+            // the same time; only the main view follows the maps.
+            old_weight = 1.0 - fx_escena(p.wall_fx[0].x);
+        }
+        let old = textureSampleLevel(outgoing_wallpaper, smooth_sampler, outgoing_uv(uv, view_aspect), 0.0).rgb;
         current = mix(current, old, old_weight);
     }
     return current;
 }
 
 fn shared_rgb(uv: vec2<f32>) -> vec3<f32> {
-    return shared_cover_rgb(uv, p.screen.x / p.screen.y);
+    let aspect = p.screen.x / p.screen.y;
+    if p.motion[7].x > 0.0 && p.wall_fx[0].y > 0.5 {
+        return fx_contagion(fx_screen(uv, aspect), aspect);
+    }
+    return shared_cover_rgb(uv, aspect);
+}
+
+// ───────────── wallpaper transitions (ported from pocket-dots wallfx) ─────────────
+//
+// The maps say WHEN each cell changes; `t` (wall_fx[0].x) runs 0..1 in time.
+// Contagion: colonies eat the old wallpaper in crisp 4 px cells, each burning
+// for an instant in the new wallpaper's most vivid colour. Every extra effect
+// is zero at t = 0 and t = 1, so both ends match the plain wallpapers. The new
+// wallpaper keeps playing underneath: videos are not frozen.
+// No derivatives here: callers may be in non-uniform control flow.
+
+fn fx_escena(x: f32) -> f32 {
+    let c = clamp(x, 0.0, 1.0);
+    return c * c * (3.0 - 2.0 * c);
+}
+
+fn fx_hash(q: vec2<f32>) -> f32 {
+    return fract(sin(dot(q, vec2(127.1, 311.7)) + p.wall_fx[1].w * 13.17) * 43758.5453);
+}
+
+// Image uv of the new wallpaper -> screen fraction, and back.
+fn fx_screen(uv: vec2<f32>, view_aspect: f32) -> vec2<f32> {
+    if p.motion[6].x > 0.0 {
+        return (uv - p.motion[6].zw) / p.motion[6].xy / p.screen.xy;
+    }
+    return (uv - 0.5) / cover_scale(view_aspect, p.screen.z) + 0.5;
+}
+
+fn fx_new_uv(s: vec2<f32>) -> vec2<f32> {
+    if p.motion[6].x > 0.0 {
+        return s * p.screen.xy * p.motion[6].xy + p.motion[6].zw;
+    }
+    return (s - 0.5) * cover_scale(p.screen.x / p.screen.y, p.screen.z) + 0.5;
+}
+
+fn fx_cam(s: vec2<f32>, zoom: f32) -> vec2<f32> {
+    return 0.5 + (s - 0.5) / zoom;
+}
+
+fn fx_new_at(uv: vec2<f32>) -> vec3<f32> {
+    return textureSampleLevel(atlas, smooth_sampler, clamp(uv, vec2(0.0), vec2(1.0)), 0.0).rgb;
+}
+
+fn fx_old(s: vec2<f32>, view_aspect: f32) -> vec3<f32> {
+    let uv = outgoing_uv(fx_new_uv(s), view_aspect);
+    return textureSampleLevel(outgoing_wallpaper, smooth_sampler, uv, 0.0).rgb;
+}
+
+// Contagion moment of a cell: 16 bits in R (high) and G (low), no filtering.
+fn fx_arrival(cell: vec2<f32>) -> f32 {
+    let size = vec2<f32>(textureDimensions(fx_field));
+    let f = textureLoad(fx_field, vec2<i32>(clamp(cell, vec2(0.0), size - 1.0)), 0);
+    return (floor(f.r * 255.0 + 0.5) * 256.0 + floor(f.g * 255.0 + 0.5)) / 65535.0;
+}
+
+// A 16-bit surface in fx_line's G (high) and B (low), interpolated by hand:
+// the sampler's bilinear filter would blend the two bytes separately.
+fn fx_s16(texel: vec2<f32>) -> f32 {
+    let size = vec2<f32>(textureDimensions(fx_line));
+    let f = textureLoad(fx_line, vec2<i32>(clamp(texel, vec2(0.0), size - 1.0)), 0);
+    return (floor(f.g * 255.0 + 0.5) * 256.0 + floor(f.b * 255.0 + 0.5)) / 65535.0;
+}
+
+fn fx_surface(tuv: vec2<f32>) -> f32 {
+    let q = tuv * vec2<f32>(textureDimensions(fx_line)) - 0.5;
+    let i = floor(q);
+    let f = q - i;
+    return mix(mix(fx_s16(i), fx_s16(i + vec2(1.0, 0.0)), f.x),
+               mix(fx_s16(i + vec2(0.0, 1.0)), fx_s16(i + vec2(1.0, 1.0)), f.x), f.y);
+}
+
+fn fx_contagion(s: vec2<f32>, view_aspect: f32) -> vec3<f32> {
+    let life = 0.05;                       // how long a flipped cell burns, in area
+    let t = p.wall_fx[0].x;
+    let glow = p.wall_fx[0].z;
+    let ember = p.wall_fx[1].rgb;
+    let energy = sin(3.14159265 * t);
+    let front = fx_escena(t) * (1.0 + life + 0.01) - 0.01;
+    let sf = fx_surface(s);
+    let cell = floor(clamp(s, vec2(0.0), vec2(0.9999)) * vec2<f32>(textureDimensions(fx_field)));
+    let a = fx_arrival(cell);
+    let flick = fx_hash(cell);
+    let hot = mix(ember, vec3(1.0), 0.18);
+    var c: vec3<f32>;
+    if a > front {
+        c = fx_old(s, view_aspect);
+        // a spark: a lone cell just ahead of the front lights up for a moment
+        let ahead = a - front;
+        if flick > 0.985 && ahead < 0.02 && front >= 0.0 {
+            c = mix(c, hot, (1.0 - ahead / 0.02) * 0.8 * glow);
+        }
+    } else {
+        c = fx_new_at(fx_new_uv(fx_cam(s, 1.0 + 0.025 * (1.0 - fx_escena(t)))));
+        let edge = max(max(fx_arrival(cell + vec2(1.0, 0.0)), fx_arrival(cell - vec2(1.0, 0.0))),
+                       max(fx_arrival(cell + vec2(0.0, 1.0)), fx_arrival(cell - vec2(0.0, 1.0)))) > front;
+        let lived = clamp((front - a) / life, 0.0, 1.0);
+        let burn = (1.0 - lived) * (1.0 - lived) * select(0.55, 1.0, edge);
+        c = mix(c, hot, burn * (0.55 + 0.45 * flick) * 0.85 * glow);
+    }
+    // the thin glow riding the front, on both sides
+    return c + ember * 0.22 * glow * energy * exp(-abs(sf - front) / 0.006);
 }
 
 fn wallpaper_srgb(uv: vec2<f32>) -> vec3<f32> {
@@ -245,11 +386,11 @@ fn glass_capture_rect() -> vec4<f32> {
 @fragment
 fn glass_capture(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let cover = cover_scale(p.screen.x / p.screen.y, p.screen.z);
-    let screen_step = cover / p.screen.xy;
+    let screen_step = select(cover / p.screen.xy, p.motion[6].xy, p.motion[7].w > 0.5 && p.motion[6].x > 0.0);
     let rect = glass_capture_rect();
     let step = rect.zw / vec2<f32>(textureDimensions(glass_blurred));
     let xy = rect.xy + pos.xy * step;
-    let uv = (xy / p.screen.xy - 0.5) * cover + 0.5;
+    let uv = wallpaper_uv(xy);
     // Prefilter each downsampled texel, then blur the actual composited wallpaper.
     let d = screen_step * step * 0.25;
     let mip = max(0.0, log2(max(d.x * p.frame.z, d.y * p.frame.w) * 2.0));
@@ -282,21 +423,26 @@ fn draw_base(pos: vec4<f32>) -> vec4<f32> {
     let dpi = p.screen.w;
     let screen_aspect = p.screen.x / p.screen.y;
     let cover = min(vec2(1.0), vec2(screen_aspect / p.screen.z, p.screen.z / screen_aspect));
-    let uv = (pos.xy / p.screen.xy - 0.5) * cover + 0.5;
-    if pos.y < 116.0 * dpi || (p.title_phase.w > 0.0 && pos.y < 256.0 * dpi) {
+    let uv = wallpaper_uv(pos.xy);
+    if p.skwd_meta.x == 8u {
+        let ui = draw_fan_under_chrome(pos.xy);
+        if ui.a >= 1.0 { return vec4(srgb_to_linear(ui.rgb), 1.0); }
+        let bg = audio_bar_background(pos.xy, wallpaper_srgb(uv));
+        return vec4(srgb_to_linear(ui.rgb + bg * (1.0 - ui.a)), 1.0);
+    }
+    if pos.y < 116.0 * dpi {
         let xy = pos.xy / dpi;
         let width = p.screen.x / dpi;
-        var ui = vec4(0.0);
-        if xy.y < 116.0 { ui = draw_titlebar(xy, width, dpi); }
-        if p.title_phase.w > 0.0 { ui = notification_panel(ui, xy, width, dpi); }
+        let ui = draw_titlebar(xy, width, dpi);
         if ui.a >= 1.0 {
             return vec4(srgb_to_linear(ui.rgb), 1.0);
         }
         if ui.a > 0.0 {
-            let background = wallpaper_srgb(uv);
+            let background = audio_bar_background(pos.xy, wallpaper_srgb(uv));
             return vec4(srgb_to_linear(ui.rgb + background * (1.0 - ui.a)), 1.0);
         }
     }
+    let bars = audio_bar_opacity(pos.xy);
     var launcher_ui = vec4(0.0);
     if p.home_view.z > 0.0 { launcher_ui = draw_home(pos.xy); }
     let tool_scale = p.next_state.z;
@@ -317,7 +463,7 @@ fn draw_base(pos: vec4<f32>) -> vec4<f32> {
     }
     if p.glass.z > 0.0 {
         let console = p.next_state.w > 0.5;
-        let radius = select(16.0 * tool_scale, 20.0 * dpi, console);
+        let radius = select(16.0 * tool_scale, p.next_state.w * dpi, console);
         let glass_distance = rounded_distance(pos.xy - p.glass.xy, p.glass.zw, radius);
         if p.state.x > 0.5 && glass_distance < 0.5 {
             let rect = glass_capture_rect();
@@ -330,11 +476,13 @@ fn draw_base(pos: vec4<f32>) -> vec4<f32> {
             }
             let panel_alpha = coverage(glass_distance, 1.0);
             if panel_alpha < 1.0 {
-                rgb = mix(wallpaper(uv, p.state.w > 0.5, 0.0), rgb, panel_alpha);
+                let bg = srgb_to_linear(composite_audio_bars(wallpaper_srgb(uv), bars));
+                rgb = mix(bg, rgb, panel_alpha);
             }
             return vec4(rgb, 1.0);
         } else if glass_distance < 0.0 {
-            var rgb = mix(wallpaper(uv, p.state.w > 0.5, 0.0), vec3(0.016, 0.020, 0.036), 0.32);
+            let bg = srgb_to_linear(composite_audio_bars(wallpaper_srgb(uv), bars));
+            var rgb = mix(bg, vec3(0.016, 0.020, 0.036), 0.32);
             if glass_distance > -1.05 * tool_scale { rgb = mix(rgb, vec3(0.78), 0.48); }
             return vec4<f32>(rgb, 1.0);
         }
@@ -345,14 +493,18 @@ fn draw_base(pos: vec4<f32>) -> vec4<f32> {
     }
     if launcher_ui.a >= 1.0 { return vec4(srgb_to_linear(launcher_ui.rgb), 1.0); }
     if launcher_ui.a > 0.0 {
-        let bg = wallpaper_srgb(uv);
+        let bg = composite_audio_bars(wallpaper_srgb(uv), bars);
         return vec4(srgb_to_linear(launcher_ui.rgb + bg * (1.0 - launcher_ui.a)), 1.0);
     }
     if p.monitor_view.z > 0.0 && p.motion[7].w > 0.5 {
         let d = 4.0 * dpi * cover / p.screen.xy;
         let blurred = 0.25 * (shared_rgb(uv + d) + shared_rgb(uv - d) +
             shared_rgb(uv + vec2(d.x, -d.y)) + shared_rgb(uv + vec2(-d.x, d.y)));
-        return vec4(srgb_to_linear(mix(shared_rgb(uv), blurred, p.monitor_view.z * 0.8)), 1.0);
+        let bg = mix(shared_rgb(uv), blurred, p.monitor_view.z * 0.8);
+        return vec4(srgb_to_linear(composite_audio_bars(bg, bars)), 1.0);
+    }
+    if bars > 0.0 {
+        return vec4(srgb_to_linear(composite_audio_bars(wallpaper_srgb(uv), bars)), 1.0);
     }
     return vec4(wallpaper(uv, p.state.w > 0.5, 0.0), 1.0);
 }
@@ -361,7 +513,7 @@ fn draw_base(pos: vec4<f32>) -> vec4<f32> {
 fn shared_wallpaper_fragment(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let screen_aspect = p.screen.x / p.screen.y;
     let cover = min(vec2(1.0), vec2(screen_aspect / p.screen.z, p.screen.z / screen_aspect));
-    let uv = (pos.xy / p.screen.xy - 0.5) * cover + 0.5;
+    let uv = wallpaper_uv(pos.xy);
     let source = shared_rgb(uv);
     var rgb = srgb_to_linear(source);
     if p.wall_state.w > 0.0 {
@@ -388,36 +540,42 @@ fn shared_wallpaper_fragment(@builtin(position) pos: vec4<f32>) -> @location(0) 
 // keeps one texture sample per output pixel while the UI is overlaid later.
 @fragment
 fn shared_video_fragment(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
-    let screen_aspect = p.screen.x / p.screen.y;
-    let cover = min(vec2(1.0), vec2(screen_aspect / p.screen.z, p.screen.z / screen_aspect));
-    let uv = (pos.xy / p.screen.xy - 0.5) * cover + 0.5;
+    let uv = wallpaper_uv(pos.xy);
     var rgb = shared_rgb(uv);
     if p.wall_state.w > 0.0 {
         rgb *= (1.0 - p.wall_state.w);
+    }
+    rgb = audio_bar_background(pos.xy, rgb);
+    // The console glass is blurred from this same frame and drawn in this
+    // pass. In the cached UI overlay it would lag behind the video.
+    if p.glass.z > 0.0 && p.next_state.w > 0.5 && p.state.x > 0.5 {
+        let d = rounded_distance(pos.xy - p.glass.xy, p.glass.zw, p.next_state.w * p.screen.w);
+        if d < 0.5 {
+            let rect = glass_capture_rect();
+            let blurred = textureSampleLevel(glass_blurred, smooth_sampler, (pos.xy - rect.xy) / rect.zw, 0.0).rgb;
+            rgb = mix(rgb, linear_to_srgb(blurred), coverage(d, 1.0));
+        }
     }
     return vec4(rgb, 1.0);
 }
 
 @fragment
 fn fragment(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
-    if p.monitor_ui.w == 0.0 && p.wall_rect.z == 0.0 { return draw_base(pos); }
-    var overlay = vec4(0.0);
-    if p.wall_rect.z > 0.0 {
-        overlay = draw_wallpapers(pos.xy);
-        if overlay.a >= 1.0 { return vec4(srgb_to_linear(overlay.rgb), 1.0); }
-        let base = draw_base(pos);
-        if overlay.a > 0.0 {
-            return vec4(srgb_to_linear(overlay.rgb + linear_to_srgb(base.rgb) * (1.0 - overlay.a)), 1.0);
-        }
-        return base;
+    return draw_base(pos);
+}
+
+@fragment
+fn modal_overlay(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let dpi = p.screen.w;
+    let xy = pos.xy / dpi;
+    var ui = vec4(0.0);
+    if p.title_phase.w > 0.0 {
+        ui = notification_panel(ui, xy, p.screen.x / dpi, dpi);
     }
-    overlay = draw_picker(pos.xy / p.screen.w, p.screen.w);
-    if overlay.a >= 1.0 { return vec4(srgb_to_linear(overlay.rgb), 1.0); }
-    var base = draw_base(pos);
-    if overlay.a > 0.0 {
-        base = vec4(srgb_to_linear(overlay.rgb + linear_to_srgb(base.rgb) * (1.0 - overlay.a)), 1.0);
+    if p.monitor_ui.w > 0.0 {
+        ui = overlay_over(ui, draw_picker(xy, dpi));
     }
-    return base;
+    return ui;
 }
 
 // UI-only pass used after a direct copy of a matching-size shared frame.
@@ -430,23 +588,31 @@ fn overlay_over(below: vec4<f32>, above: vec4<f32>) -> vec4<f32> {
 
 @fragment
 fn overlay(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
-    var dialog = vec4(0.0);
-    if p.wall_rect.z > 0.0 {
-        dialog = draw_wallpapers(pos.xy);
-        if dialog.a >= 1.0 { return dialog; }
+    return draw_launcher_overlay(pos);
+}
+
+@fragment
+fn titlebar_overlay(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let dpi = p.screen.w;
+    return draw_titlebar(pos.xy / dpi, p.screen.x / dpi, dpi);
+}
+
+@fragment
+fn wallpapers_overlay(input: WallPickerVertex) -> @location(0) vec4<f32> {
+    if p.skwd_meta.x > 0u {
+        return skwd_draw(input.pos.xy, input.instance);
     }
-    return overlay_over(draw_launcher_overlay(pos), dialog);
+    return draw_wallpapers(input.pos.xy);
 }
 
 fn draw_launcher_overlay(pos: vec4<f32>) -> vec4<f32> {
+    if p.skwd_meta.x == 8u {
+        return draw_fan_under_chrome(pos.xy);
+    }
     let dpi = p.screen.w;
     var ui = vec4(0.0);
     if pos.y < 116.0 * dpi {
         ui = overlay_over(ui, draw_titlebar(pos.xy / dpi, p.screen.x / dpi, dpi));
-    }
-    if p.title_phase.w > 0.0 && pos.y < 256.0 * dpi {
-        ui = overlay_over(ui, notification_panel(vec4(0.0), pos.xy / dpi,
-                                                  p.screen.x / dpi, dpi));
     }
     if p.home_view.z > 0.0 {
         ui = overlay_over(ui, draw_home(pos.xy));
@@ -468,28 +634,36 @@ fn draw_launcher_overlay(pos: vec4<f32>) -> vec4<f32> {
                                 p.next_state.x, p.next_state.y, 208.0, p.next_glyphs);
         }
     }
+    // The console glass is painted by shared_video_fragment, under this overlay.
     if p.glass.z > 0.0 && p.next_state.w > 0.5 {
-        let d = rounded_distance(pos.xy - p.glass.xy, p.glass.zw, 20.0 * dpi);
-        if d < 0.5 {
-            let rect = glass_capture_rect();
-            let rgb = linear_to_srgb(textureSampleLevel(glass_blurred, smooth_sampler, (pos.xy - rect.xy) / rect.zw, 0.0).rgb);
-            let a = coverage(d, 1.0);
-            ui = overlay_over(ui, vec4(rgb * a, a));
-        }
     } else if p.glass.z > 0.0 && p.state.x <= 0.5 {
         let glass_distance = rounded_distance(pos.xy - p.glass.xy, p.glass.zw, 16.0 * tool_scale);
         if glass_distance < 0.0 {
-            let screen_aspect = p.screen.x / p.screen.y;
-            let cover = min(vec2(1.0), vec2(screen_aspect / p.screen.z, p.screen.z / screen_aspect));
-            let uv = (pos.xy / p.screen.xy - 0.5) * cover + 0.5;
-            var rgb = shared_rgb(uv);
-            rgb = mix(rgb, vec3(0.016, 0.020, 0.036), 0.32);
-            if glass_distance > -1.05 * tool_scale { rgb = mix(rgb, vec3(0.78), 0.48); }
-            return vec4(rgb, 1.0);
+            // Translucent tint over the live wallpaper: an opaque copy here
+            // would be cached with the UI and lag behind the video frames.
+            var tint = vec4(vec3(0.016, 0.020, 0.036) * 0.32, 0.32);
+            if glass_distance > -1.05 * tool_scale {
+                tint = overlay_over(tint, vec4(vec3(0.78) * 0.48, 0.48));
+            }
+            return overlay_over(ui, tint);
         }
     }
     if pos.y > p.screen.y - 251.0 * p.dock_view.z {
         ui = overlay_over(ui, draw_dock(pos.xy));
+    }
+    return ui;
+}
+
+fn draw_fan_under_chrome(pos: vec2<f32>) -> vec4<f32> {
+    let scale = p.wall_rect.z;
+    let size = p.screen.xy / scale;
+    let dpi = p.screen.w;
+    var ui = skwd_fan(pos / scale, size, scale);
+    if pos.y < 116.0 * dpi {
+        ui = overlay_over(ui, draw_titlebar(pos / dpi, p.screen.x / dpi, dpi));
+    }
+    if pos.y > p.screen.y - 251.0 * p.dock_view.z {
+        ui = overlay_over(ui, draw_dock(pos));
     }
     return ui;
 }
@@ -504,15 +678,12 @@ fn shared_home(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     if pos.y < 116.0 * dpi {
         ui = draw_titlebar(pos.xy / dpi, p.screen.x / dpi, dpi);
     }
-    if p.title_phase.w > 0.0 && pos.y < 256.0 * dpi {
-        ui = notification_panel(ui, pos.xy / dpi, p.screen.x / dpi, dpi);
-    }
     if ui.a == 0.0 { ui = draw_home(pos.xy); }
     if pos.y > p.screen.y - 251.0 * p.dock_view.z {
         ui = overlay_over(ui, draw_dock(pos.xy));
     }
     if ui.a >= 1.0 { return vec4(ui.rgb, 1.0); }
-    let bg = home_background(pos.xy);
+    let bg = audio_bar_background(pos.xy, home_background(pos.xy));
     return vec4(ui.rgb + bg * (1.0 - ui.a), 1.0);
 }
 
@@ -523,5 +694,5 @@ fn home_background(xy: vec2<f32>) -> vec3<f32> {
 
 @fragment
 fn wallpaper_only(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
-    return vec4(home_background(pos.xy), 1.0);
+    return vec4(audio_bar_background(pos.xy, home_background(pos.xy)), 1.0);
 }

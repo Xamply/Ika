@@ -8,6 +8,9 @@ macro_rules! shaders {
 
 shaders!(
     "demo.wgsl",
+    "wallpaper_overlay.wgsl",
+    "audio_bars.wgsl",
+    "theme.wgsl",
     "titlebar/atlas.wgsl",
     "titlebar/render.wgsl",
     "crt.wgsl",
@@ -15,6 +18,7 @@ shaders!(
     "dock/atlas.wgsl",
     "dock/render.wgsl",
     "wallpapers.wgsl",
+    "wallpapers_skwd.wgsl",
     "wallpapers_catalog.wgsl",
     "home/toolbar_labels.wgsl",
     "home.wgsl",

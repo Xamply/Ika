@@ -19,7 +19,7 @@ use std::{
 use winit::{event_loop::EventLoopProxy, window::Window};
 
 #[path = "instance_art.rs"]
-mod instance_art;
+pub(super) mod instance_art;
 #[path = "instance_gallery.rs"]
 mod instance_gallery;
 use instance_art::Kind as ArtKind;
@@ -39,6 +39,609 @@ const AMBER: C = C::from_rgb(251, 191, 36);
 const NONE: C = C::TRANSPARENT;
 const UV: Rect = Rect::from_min_max(Pos2::ZERO, pos2(1., 1.));
 const CREATE_COVER: &str = "shader_bsl_shaders_42";
+
+const RANDOM_INSTANCE_NAMES: &[&str] = &[
+    "Mondongo",
+    "Pepesaurio",
+    "Andlea",
+    "Pepe",
+    "Chocolate",
+    "Poppy",
+    "jukiar nolaparodemirar",
+    "si te salio este nombre te ganaste algo",
+    "67",
+    "Mi ex",
+    "Migajear",
+    "La extranio demasiado loco",
+    "tuntunsahur",
+    "BAD BUNNY BEIBEE",
+    "Anuel brrr",
+    "EN DONDE CAEMOS GENTE",
+    "bellakitaaaaa",
+    "Empanada Cósmica",
+    "Arepa Nuclear",
+    "Taco Cuántico",
+    "Milanesa Espacial",
+    "Maruchan Legendaria",
+    "Pan con Queso",
+    "Choripán Místico",
+    "Guacamole Turbo",
+    "Churrito Supremo",
+    "Tamal Bélico",
+    "Papas Fritas",
+    "Salchicha Pro",
+    "Flan Asesino",
+    "Chupetín Táctico",
+    "Café con Sal",
+    "Sopa de Tornillos",
+    "Yogur Vencido",
+    "Quesito Oaxaca",
+    "Cereal sin Leche",
+    "Aguacate Ninja",
+    "Plátano Maduro",
+    "Pistacho Furioso",
+    "Gelatina Radiactiva",
+    "Hamburguesa Épica",
+    "Panchito",
+    "Frijolito Saltarín",
+    "Mermelada Mágica",
+    "Pollo con Tenis",
+    "Chicharrón Crujiente",
+    "Torta de Jamón",
+    "Galleta Mordida",
+    "Capibara Supremo",
+    "Cuy Supersónico",
+    "Llama Dramática",
+    "Pingüino Táctico",
+    "Ajolote Mamadísimo",
+    "Gato Naranja",
+    "Perro Salchicha",
+    "Pollo Espía",
+    "Chivo Loco",
+    "Vaca Flotante",
+    "Cerdo Volador",
+    "Koala Belicista",
+    "Paloma con Casco",
+    "Cangrejo Navajero",
+    "Oveja de Neón",
+    "Patito de Hule",
+    "Rana Galáctica",
+    "Tortuga Turbo",
+    "Camello Gamer",
+    "Zorro Hacker",
+    "Caracol Supersónico",
+    "Ganso del Mal",
+    "Mapache del Caos",
+    "Lémur Bailarín",
+    "Nutria Guerrera",
+    "Panda Chiquito",
+    "Delfín Espacial",
+    "Tiburón Vegetariano",
+    "Pulpo con Zapatos",
+    "Camaleón Confundido",
+    "Creeper Cariñoso",
+    "Aldeano Tramposo",
+    "Esqueleto Sniper",
+    "Enderman Penoso",
+    "Herobrine Falso",
+    "Zombie Elegante",
+    "Slime Gelatinoso",
+    "Ghast Cantante",
+    "Pico de Madera",
+    "Diamante Trucho",
+    "Obsidiana Blandita",
+    "Netherite de Cartón",
+    "Bloque de Tierra",
+    "Antorcha sin Luz",
+    "Horno con Prisa",
+    "Cofre con Dientes",
+    "Mesa de Trabajo",
+    "Barco en Lava",
+    "Poción de Sopa",
+    "Manzana Dorada",
+    "Golem Oxidado",
+    "Wither Chiquito",
+    "Dragón Vegetariano",
+    "Blaze Apagado",
+    "Araña con Patines",
+    "Piglin Comerciante",
+    "Silverfish Molesto",
+    "Bruja Despistada",
+    "Ajolote Azul",
+    "Lobo Domesticado",
+    "El Pepe Original",
+    "Ete Sech",
+    "Potaxio",
+    "Tilín Legendario",
+    "Pinchimono",
+    "Tuki Tuki",
+    "Chiquito pero Peligroso",
+    "Bamban",
+    "Chispita",
+    "Wachín",
+    "Firulais Pro",
+    "Pocholo",
+    "Chancleta Mortal",
+    "Zapato Viejo",
+    "Calcetín Perdido",
+    "Tostadora Gamer",
+    "Microondas Cuántico",
+    "Ventilador Ruidoso",
+    "Sartén Ninja",
+    "Cacerola Espacial",
+    "Noob Maestro",
+    "Tryhard Mimido",
+    "Lag de 999ms",
+    "Ping de la NASA",
+    "Manco pero Feliz",
+    "F en el Chat",
+    "GG Izi Pizi",
+    "Speedrun Fallido",
+    "Clutch o Ban",
+    "Loot Sospechoso",
+    "Hitbox Rota",
+    "Spawn en el Techo",
+    "Caída de 200 Bloques",
+    "Parkour Imposible",
+    "Shift Eterno",
+    "Farmeo Nocturno",
+    "AFK Durmiendo",
+    "Bug o Feature",
+    "Crasheo Inminente",
+    "Alt + F4",
+    "Respawn Infinito",
+    "PC a 100 Grados",
+    "RAM al 99%",
+    "Shader que Derrite",
+    "Chunk Congelado",
+    "FPS en Decadencia",
+    "Modpack Explosivo",
+    "Sin Tarjeta Gráfica",
+    "CPU Calentito",
+    "Ventilador a Turbina",
+    "No sé qué poner",
+    "Instancia Secreta",
+    "Borrador Final v3",
+    "Ahora sí va en serio",
+    "Proyecto Ultrasecreto",
+    "Survival pero muero",
+    "Aventura sin Rumbo",
+    "Mundo Cuadrado",
+    "Aquí no hay nada",
+    "Por favor no borrar",
+    "Cuidado con el Vacío",
+    "Cosas de la Vida",
+    "Minecraft 2 Beta",
+    "La Última y a Dormir",
+    "Un Bloque Más",
+    "Qué Mirás Bobo",
+    "Todo Tranqui",
+    "Ta Potente",
+    "Mucho Texto",
+    "Vamo a Calmarno",
+    "Confía en el Proceso",
+    "Sin Miedo al Éxito",
+    "Modo Tieso",
+    "Poco se Habla",
+    "Ni Tan Mal",
+    "Pura Magia",
+    "Tremendo Plot Twist",
+    "Cine Absoluto",
+    "Se viene la noche",
+    "Casi me la creo",
+    "Cachivache",
+    "Zafarrancho",
+    "Chirimoya Mágica",
+    "Papanatas",
+    "Tracatrá",
+    "Chascarrillo",
+    "Paparrucha",
+    "Zarigüeya Espía",
+    "Chirimbolo",
+    "Tiquismiquis",
+    "Despiporre",
+    "Farandulero",
+    "Pamplina Suprema",
+    "Perendengue",
+    "Trastabillo",
+    "Balandro",
+    "Zopenco Feliz",
+    "Chambelán Cósmico",
+    "Chispazo Láser",
+    "Cataplum",
+    "Error 404",
+    "Objeto 42",
+    "Sujeto de Pruebas",
+    "Nivel 999",
+    "Alpha 0.0.1",
+    "Beta 777",
+    "XP Negativa",
+    "1 Solo FPS",
+    "Coordenada Y=-64",
+    "Seed Mágica",
+    "Y la queso",
+    "Puros Factos",
+    "Cero Factos",
+    "POV no sabes jugar",
+    "Basadísimo",
+    "Rizz Cósmico",
+    "Rizzler Supremo",
+    "Skibidi Toilet",
+    "Mewing Master",
+    "Fanum Tax",
+    "Delulu pero Feliz",
+    "Fantasmeo Total",
+    "Puro Chismecito",
+    "Quedé Clown",
+    "Quedé Tieso",
+    "Es Cine 🚬",
+    "Devoraste Reina",
+    "Serviste y no Dejaste Nada",
+    "No me quemeees",
+    "Qué bendición",
+    "Es hoy es hoy",
+    "Se cancela todo",
+    "Literalmente yo",
+    "Momento Humilde",
+    "Mi primera chamba",
+    "Le sabe a la chamba",
+    "Dormir es de cobardes",
+    "Cero drama",
+    "A mimir",
+    "Glow Up Legendario",
+    "Bro momento",
+    "No te tocaba carnal",
+    "Te falta calle",
+    "Fino señores 🍷",
+    "Facha pura",
+    "Alta facha",
+    "Ta potente la cosa",
+    "Sin contexto",
+    "Tremendo bait",
+    "Caí en el bait",
+    "Mucho texto señores",
+    "Trolleo épico",
+    "Maneras de morir",
+    "Soy ese",
+    "Soy esa",
+    "No la contés",
+    "Turbio",
+    "Muy turbio",
+    "Contexto te la comes",
+    "El que tenga miedo que no nazca",
+    "Ese compa ya está muerto",
+    "Se logró gente",
+    "No soportaron",
+    "Soporten panzonas",
+    "Aesthetic pero humilde",
+    "Coquette bélico",
+    "Ghosting cuántico",
+    "Red flag andante",
+    "Green flag total",
+    "Tusa legendaria",
+    "Morat me destruyó",
+    "Ferxxo 100",
+    "Travesuras nocturnas",
+    "Gatita sandunguera",
+    "Pekepop",
+    "Que viva el amor",
+    "Situationship crónica",
+    "Es mi imperio romano",
+    "Manifestando diamantes",
+    "Vibras misteriosas",
+    "Modo diablo",
+    "Anashe",
+    "Nasheee",
+    "Insta o qué",
+    "Pasa ig",
+    "De una papu",
+    "Dou",
+    "Buenardo",
+    "Malardo",
+    "Rancio",
+    "Turbina",
+    "Picante",
+    "De chill bro",
+    "Puro chill",
+    "Tranqui tronco",
+    "Ta joya",
+    "Joya nunca taxi",
+    "Cheto mal",
+    "Chetardo",
+    "Vamo a calmarno che",
+    "Ke personajes",
+    "Biza session",
+    "Pa tipos como tú",
+    "Monotonía",
+    "Despechá",
+    "Motomami",
+    "Saoko papi saoko",
+    "Quédate que las noches",
+    "Tití me preguntó",
+    "Me porto bonito",
+    "Efecto Bad Bunny",
+    "Bebesita",
+    "Real hasta la muerte",
+    "Brrr de Anuel",
+    "Los dioses del trap",
+    "La combi completa",
+    "Dale a tu cuerpo alegría",
+    "Aserejé ja de je",
+    "Tusa con shaders",
+    "Gatita gangster",
+    "Flow pesao",
+    "Poco se habla de esto bro",
+    "Gente que le sabe",
+    "Unos mates y a jugar",
+    "El mate no se mancha",
+    "La Scaloneta",
+    "Muchachos nos volvimos a ilusionar",
+    "Andá pa allá bobo",
+    "Dibu te come",
+    "Mirá que te como",
+    "Paso a paso Mostaza",
+    "Elijo creer",
+    "La pelota no se mancha",
+    "Spreen modo tryhard",
+    "Auronplay calvo",
+    "Ibai gritando",
+    "Rubius enojado",
+    "IlloJuan y Spok",
+    "Luzu modo villano",
+    "Vegetta777 morado",
+    "Willyrex y los golems",
+    "Fargan tramposo",
+    "Staxx francotirador",
+    "Karmaland vibes",
+    "Tortillaland caos",
+    "Dedsafio extremo",
+    "Quackity pato",
+    "Rivers velada",
+    "Roier chismoso",
+    "ElMariana en apuros",
+    "Aldeano con esmeraldas",
+    "Clutch en el último segundo",
+    "Waterdrop a 1 corazón",
+    "Waterdrop fallido",
+    "MLG con telaraña",
+    "MLG con barco",
+    "Pico con Fortuna III",
+    "Pico con Toque de Seda",
+    "Espada con Aspecto Ígneo",
+    "Arco con Infinidad",
+    "Caña de pescar OP",
+    "Tridente volador",
+    "Élitros con cohetes",
+    "Armadura de cuero teñida",
+    "Templo del desierto con TNT",
+    "Minas abandonadas sin antorchas",
+    "Fortaleza del Nether perdida",
+    "Bastión con Piglins brutos",
+    "Ciudad del End flotante",
+    "Caja de Shulker llena",
+    "Tótem del no morir",
+    "Tótem gastado al pedo",
+    "Beacon piramidal",
+    "Granja de hierro rota",
+    "Granja de aldeanos rebeldes",
+    "Granja de caña infinita",
+    "Redstone que no entiendo",
+    "Circuito que explota",
+    "Pistón pegajoso rebelde",
+    "Observador observando",
+    "Repetidor a 4 ticks",
+    "Comparador confundido",
+    "Tolva atascada",
+    "Dispenser con flechas",
+    "Spawn point en cama rota",
+    "Cama explotada en el Nether",
+    "Dormir en el End",
+    "Pesadilla con Phantoms",
+    "Warden ciego pero huele",
+    "Chillidos del Sculk",
+    "Ancient City en sigilo",
+    "Perro sentado desde 2015",
+    "Lobo con armadura",
+    "Gato asustando creepers",
+    "Llama escupidora",
+    "Caballo esqueleto",
+    "Gólem defendiendo aldea",
+    "Aldeano nitwit vago",
+    "Zombi en la puerta",
+    "Esqueleto montado en araña",
+    "Jockey de la muerte",
+    "Pollo montado por zombi",
+    "Vindicator con hacha",
+    "Evoker con cocodrilos",
+    "Invasión a la aldea",
+    "Efecto Mal Presagio",
+    "Ojo de Ender roto",
+    "Portal al Nether chueco",
+    "Esquinas del portal con tierra",
+    "Obsidiana picada a mano",
+    "Pico de oro gastado en 3 segundos",
+    "Armadura de cota de malla",
+    "Bloque de comandos secreto",
+    "Modo espectador activado",
+    "F3 para no perderse",
+    "Coordenadas anotadas en papel",
+    "Papel con coordenadas perdido",
+    "Mundo hardcodeado",
+    "Hardcore un solo corazón",
+    "Murió por caída tonta",
+    "Murió por grava traicionera",
+    "Grava cayendo en la cabeza",
+    "Lava escondida tras diamante",
+    "Diamante cayó a la lava",
+    "F por ese diamante",
+    "Todo por un carbón",
+    "Buscando cobre para nada",
+    "Para qué sirve el cobre",
+    "Lapis para encantar",
+    "Nivel 30 desperdiciado",
+    "Maldición de Ligadura",
+    "Maldición de Desaparición",
+    "Libro con Espinas III",
+    "Mending para siempre",
+    "Reparación infinita",
+    "El Chavo en el barril",
+    "Don Ramón pagando la renta",
+    "La vieja chancluda",
+    "No te doy otra no más porque",
+    "Fue sin querer queriendo",
+    "Se me chispoteó",
+    "Chanfle",
+    "Qué cosas no",
+    "Ya nos exhibiste",
+    "Afedo camate pofavo",
+    "No me quiero ir señor Stark",
+    "Homero durmiendo",
+    "Don Cangrejo tacaño",
+    "Bob Esponja cavernícola",
+    "Patricio estrella sabia",
+    "Calamardo amargado",
+    "Plankton robando la fórmula",
+    "Shrek buhonero",
+    "Burro parlanchín",
+    "Gato con botas ojos tiernos",
+    "Lord Farquaad petiso",
+    "Hércules de bolsillo",
+    "Meme de Spider-Man señalando",
+    "Traigan las carretas",
+    "Ay caramba",
+    "D'oh de Homero",
+    "Excelente dijo Burns",
+    "Plan dental Lisa necesita frenos",
+    "Hable más fuerte que tengo una toalla",
+    "Mira ese potencial",
+    "Vaya eso explica muchas cosas",
+    "Acaso yo soy el malo",
+    "No veo fallas en su lógica",
+    "Un clásico",
+    "Maravillosa jugada",
+    "El futuro es hoy oíste viejo",
+    "Tengo miedo pero voy",
+    "Susto o gusto",
+    "Me atrapaste es cine",
+    "Parece chiste pero es anécdota",
+    "Dios le da sus peores batallas",
+    "Mi momento ha llegado",
+    "Bueno vamo a juga",
+    "Aguantaaaa",
+    "Pará la mano",
+    "Qué rompimos",
+    "No me la container",
+    "De película",
+    "Ni tan mal che",
+    "Un lujo asiático",
+    "Tapa de empanada",
+    "Molinete trabado",
+    "Subsidio de carbón",
+    "Inflación de diamantes",
+    "FMI de aldeanos",
+    "Monopolio de esmeraldas",
+    "Pyme de madera",
+    "AFIP tocando la puerta",
+    "Caja de ahorros en cofres",
+    "Impuesto a los mods",
+    "Sin saldo en la SUBE",
+    "Boleto picado",
+    "Colectivo lleno",
+    "Parada fantasma",
+    "Remisero con anécdotas",
+    "Taxi con cumbia",
+    "Radio con interferencia",
+    "Temazo del 2010",
+    "Reggaeton viejito",
+    "Cumbia villera con mods",
+    "Trap pesado",
+    "Autotune al mango",
+    "Beat de Bizarrap",
+    "Drop sucio",
+    "Soltá el bajo",
+    "Bajo distorsionado",
+    "Sonido saturado",
+    "Micrófono de 2 pesos",
+    "Auriculares con cinta",
+    "Cable pelado",
+    "PC armada con cartón",
+    "Gabinete con ventilador de pie",
+    "Mouse con bola sucia",
+    "Teclado pegajoso",
+    "Monitor 4:3 estirado",
+    "Resolución 800x600",
+    "Gráficos integrados sufriendo",
+    "Intel Celeron dando la vida",
+    "Placa de video tostada",
+    "Pasta térmica de pasta dental",
+    "Overclock casero",
+    "Fuente genérica con pirotecnia",
+    "Pantallazo azul nostálgico",
+    "Reinicio forzado",
+    "Windows actualizando al 99%",
+    "Disco al 100%",
+    "Limpiando con CCleaner",
+    "Desfragmentando la vida",
+    "Virus de Ares",
+    "Descargando link 1 mega",
+    "Link caído resubir por favor",
+    "Parte 4 corrupta",
+    "Contraseña del rar incorrecta",
+    "Trolleado por WinRAR",
+    "Comprar licencia de WinRAR jamás",
+    "Crack no me abre",
+    "Desactivar antivirus primero",
+    "Funciona 100% real no fake",
+    "Link sin acortador",
+    "Medias de abuela",
+    "Sopa fría",
+    "Taza rota",
+    "Mate lavado",
+    "Café recalentado",
+    "Pan de ayer",
+    "Bizcochitos de grasa",
+    "Facturas con dulce de leche",
+    "Tortafritas en lluvia",
+    "Día de lluvia y Minecraft",
+    "Nostalgia del 2012",
+    "Servidor hamachi no conecta",
+    "Pasame tu IP de Hamachi",
+    "Luz azul de Hamachi",
+    "Tunneling relay error",
+    "No me sale el server",
+    "Abrile los puertos al router",
+    "Reiniciá el módem",
+    "Desconecta el cable",
+    "El vecino cambió la clave wifi",
+    "Robando wifi a 1 barrita",
+    "Datos móviles en agonía",
+    "Modo avión activado",
+    "Sin cobertura",
+    "Batería al 1%",
+    "Cargador en ángulo raro",
+    "Pantalla rota pero sirve",
+    "Funda amarillenta",
+    "Protector astillado",
+    "Pegado con chicle",
+    "Atado con alambre",
+    "Lo barato sale caro",
+    "Lo importante es divertirse",
+    "El verdadero tesoro son los amigos",
+    "Los mods que hicimos en el camino",
+    "Fin de la transmisión",
+];
+
+fn random_custom_instance_name() -> String {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::{SystemTime, UNIX_EPOCH};
+    static COUNTER: AtomicUsize = AtomicUsize::new(0);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.subsec_nanos() as usize);
+    let step = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let idx = (nanos.wrapping_add(step.wrapping_mul(131))) % RANDOM_INSTANCE_NAMES.len();
+    RANDOM_INSTANCE_NAMES[idx].to_owned()
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
@@ -61,6 +664,8 @@ enum ResultMessage {
     Thumbnails((PackSearch, usize), Vec<(String, image::RgbaImage)>),
     Progress(String),
     Saved(Result<(PathBuf, String), String>),
+    ExportProgress(String, Option<f32>),
+    ExportDone(Result<String, String>),
 }
 
 type LoaderSet = [Result<Vec<LoaderVersion>, String>; 4];
@@ -102,6 +707,7 @@ struct PackState {
     thumbnail_attempted: bool,
     thumbnail_images: Vec<(String, image::RgbaImage)>,
     thumbnails: HashMap<String, TextureHandle>,
+    lightbox_requested: std::collections::HashSet<String>,
 }
 
 impl Default for PackState {
@@ -136,6 +742,7 @@ impl Default for PackState {
             thumbnail_attempted: false,
             thumbnail_images: Vec::new(),
             thumbnails: HashMap::new(),
+            lightbox_requested: std::collections::HashSet::new(),
         }
     }
 }
@@ -213,10 +820,14 @@ pub(super) struct Dialog {
     version_wheel: f32,
     custom_name: String,
     pack_name: String,
+    sender: String,
     recipient: String,
+    export_progress: Option<f32>,
+    export_cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
     error: String,
     is_error: bool,
     busy: bool,
+    boost_info_pinned: bool,
     java_recommended: bool,
     java: Option<Vec<(u32, String)>>,
     java_refreshing: bool,
@@ -234,6 +845,8 @@ pub(super) struct Dialog {
     art_picker: Option<instance_art::Picker>,
     art_tube: Option<crate::crt::Tube>,
     art_files: Option<std::sync::Arc<tempfile::TempDir>>,
+    drag_offset: egui::Vec2,
+    gallery_lightbox: bool,
     tx: mpsc::Sender<ResultMessage>,
     rx: mpsc::Receiver<ResultMessage>,
     wake: EventLoopProxy<()>,
@@ -362,14 +975,40 @@ fn read_image(path: &Path, max: u32) -> Option<image::RgbaImage> {
 }
 
 impl Dialog {
-    pub fn new(mode: Mode, source: Option<Instance>, wake: EventLoopProxy<()>) -> Self {
+    pub fn new(mode: Mode, source: Option<Instance>, sender: String, wake: EventLoopProxy<()>) -> Self {
         let draft = Draft::new(source.as_ref());
         let java_vendor = draft
             .java_runtime
             .as_ref()
             .and_then(|rt| JAVA_VENDORS.iter().position(|v| v.id == rt.vendor))
+            .or_else(|| {
+                let mut probe = draft.java.to_ascii_lowercase();
+                if let Some(src) = source.as_ref() {
+                    probe.push(' ');
+                    probe.push_str(&src.java_vendor.to_ascii_lowercase());
+                }
+                let id = if probe.contains("zulu") || probe.contains("azul") {
+                    Some("zulu")
+                } else if probe.contains("adoptium") || probe.contains("temurin") || probe.contains("eclipse") {
+                    Some("adoptium")
+                } else if probe.contains("jetbrains") || probe.contains("jbr") || probe.contains("jvmika") {
+                    Some("jetbrains")
+                } else if probe.contains("mojang") || probe.contains("microsoft") || probe.contains("java-runtime-") {
+                    Some("mojang")
+                } else {
+                    None
+                };
+                id.and_then(|id| JAVA_VENDORS.iter().position(|v| v.id == id))
+            })
             .unwrap_or(0);
-        let java_major = draft.java_runtime.as_ref().map(|rt| rt.major);
+        let java_major = draft.java_runtime.as_ref().map(|rt| rt.major).or_else(|| {
+            source
+                .as_ref()
+                .and_then(|src| src.java_version.as_deref())
+                .and_then(|v| v.trim().strip_prefix("Java").unwrap_or(v).trim().split('.').next())
+                .and_then(|n| n.parse::<u32>().ok())
+                .filter(|&n| n > 0)
+        });
         let java_recommended =
             java_major.is_none_or(|major| major == instances::recommended_java(&draft.version));
         let (tx, rx) = mpsc::channel();
@@ -383,13 +1022,21 @@ impl Dialog {
             version_drag_origin: None,
             version_drag_position: 0.,
             version_wheel: 0.,
-            custom_name: draft.name.clone(),
+            custom_name: if mode == Mode::Create {
+                random_custom_instance_name()
+            } else {
+                draft.name.clone()
+            },
             pack_name: draft.name.clone(),
             draft,
+            sender,
             recipient: String::new(),
+            export_progress: None,
+            export_cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             error: String::new(),
             is_error: false,
             busy: false,
+            boost_info_pinned: false,
             java_recommended,
             java: None,
             java_refreshing: false,
@@ -407,6 +1054,8 @@ impl Dialog {
             art_picker: None,
             art_tube: None,
             art_files: None,
+            drag_offset: egui::Vec2::ZERO,
+            gallery_lightbox: false,
             tx,
             rx,
             wake,
@@ -460,6 +1109,307 @@ impl Dialog {
 
     pub(super) fn picker_layer() -> egui::LayerId {
         instance_art::Picker::layer()
+    }
+
+    fn paint_gallery_lightbox(
+        &mut self,
+        ctx: &egui::Context,
+        view: Rect,
+        transform: egui::emath::TSTransform,
+    ) {
+        let mut shots: Vec<String> = self
+            .packs
+            .project()
+            .map(|project| {
+                self.packs
+                    .detail
+                    .as_ref()
+                    .map(|d| d.gallery.as_slice())
+                    .unwrap_or(&project.gallery)
+                    .iter()
+                    .filter(|url| **url != project.icon)
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
+        let fallback_artwork = self.packs.project().and_then(|p| self.packs.thumbnails.get(&p.id)).cloned();
+        if shots.is_empty()
+            && let Some(project) = self.packs.project()
+            && !project.icon.is_empty()
+        {
+            shots.push(project.icon.clone());
+        }
+        let count = shots.len().max(usize::from(fallback_artwork.is_some()));
+        if count == 0 {
+            self.gallery_lightbox = false;
+            return;
+        }
+        let empty_thumbs = HashMap::new();
+        let frame = self.packs.gallery.frame(
+            ctx,
+            &shots,
+            None,
+            &empty_thumbs,
+            false,
+        );
+        if let Some(url) = frame.request {
+            self.packs.lightbox_requested.insert(url.clone());
+            self.background(move || {
+                let image = modpacks::artwork(&url, 1920);
+                ResultMessage::PackImage(url, image)
+            });
+        }
+        let missing: Vec<String> = shots
+            .iter()
+            .filter(|url| {
+                self.packs.gallery.cached_full(url).is_none()
+                    && self.packs.lightbox_requested.insert((*url).clone())
+            })
+            .cloned()
+            .collect();
+        if !missing.is_empty() {
+            let tx = self.tx.clone();
+            let wake = self.wake.clone();
+            std::thread::spawn(move || {
+                std::thread::scope(|s| {
+                    for url in missing {
+                        let tx = tx.clone();
+                        let wake = wake.clone();
+                        s.spawn(move || {
+                            let image = modpacks::artwork(&url, 1920);
+                            if tx.send(ResultMessage::PackImage(url, image)).is_ok() {
+                                let _ = wake.send_event(());
+                            }
+                        });
+                    }
+                });
+            });
+        }
+        let missing: Vec<String> = shots
+            .iter()
+            .filter(|url| self.packs.lightbox_requested.insert((*url).clone()))
+            .cloned()
+            .collect();
+        if !missing.is_empty() {
+            let tx = self.tx.clone();
+            let wake = self.wake.clone();
+            std::thread::spawn(move || {
+                std::thread::scope(|s| {
+                    for url in missing {
+                        let tx = tx.clone();
+                        let wake = wake.clone();
+                        s.spawn(move || {
+                            let image = modpacks::artwork(&url, 1920);
+                            if tx.send(ResultMessage::PackImage(url, image)).is_ok() {
+                                let _ = wake.send_event(());
+                            }
+                        });
+                    }
+                });
+            });
+        }
+        let idx = frame.index.min(count - 1);
+        let layer = egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("pack-gallery-lightbox"));
+        ctx.set_transform_layer(layer, transform);
+
+        let mut close = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        let mut pick: Option<usize> = None;
+        if count > 1 {
+            if ctx.input(|i| i.key_pressed(egui::Key::ArrowLeft)) {
+                pick = Some((idx + count - 1) % count);
+            } else if ctx.input(|i| i.key_pressed(egui::Key::ArrowRight)) {
+                pick = Some((idx + 1) % count);
+            }
+        }
+
+        egui::Area::new(layer.id)
+            .order(layer.order)
+            .fixed_pos(view.min)
+            .default_size(view.size())
+            .movable(false)
+            .constrain(false)
+            .show(ctx, |ui| {
+                ui.set_min_size(view.size());
+                let p = ui.painter().clone();
+                p.rect_filled(view, 0., C::from_black_alpha(232));
+                let backdrop_hit = ui.interact(view, ui.id().with("lb-backdrop"), Sense::click());
+
+                // Top-center counter (e.g. "6/14")
+                label(
+                    &p,
+                    pos2(view.center().x, view.top() + 30.),
+                    Align2::CENTER_CENTER,
+                    &format!("{}/{}", idx + 1, count),
+                    18.,
+                    true,
+                    C::from_rgb(241, 245, 249),
+                );
+
+                // Top-right circular close button (X)
+                let close_r = Rect::from_center_size(
+                    pos2(view.right() - 36., view.top() + 34.),
+                    vec2(46., 46.),
+                );
+                let close_hit = ui.interact(close_r, ui.id().with("lb-close"), Sense::click());
+                p.circle_filled(
+                    close_r.center(),
+                    23.,
+                    C::from_white_alpha(if close_hit.hovered() { 56 } else { 30 }),
+                );
+                let xc = close_r.center();
+                let xst = Stroke::new(2.4, WHITE);
+                p.line_segment([xc + vec2(-7.5, -7.5), xc + vec2(7.5, 7.5)], xst);
+                p.line_segment([xc + vec2(7.5, -7.5), xc + vec2(-7.5, 7.5)], xst);
+                if close_hit.clicked() {
+                    close = true;
+                }
+
+                // Main image area (scaled to fill viewport preserving aspect ratio)
+                let thumb_h = 64.;
+                let strip_h = if count > 1 { 86. } else { 28. };
+                let max_w = (view.width() - 180.).max(320.);
+                let max_h = (view.height() - 68. - strip_h - 24.).max(240.);
+
+                let active_tex = shots
+                    .get(idx)
+                    .and_then(|url| self.packs.gallery.cached_full(url))
+                    .or(frame.texture.as_ref())
+                    .or(fallback_artwork.as_ref());
+                let img_rect = if let Some(tex) = active_tex {
+                    let ts = tex.size_vec2();
+                    let scale = (max_w / ts.x.max(1.)).min(max_h / ts.y.max(1.)).min(1.0);
+                    let disp = ts * scale;
+                    let r = Rect::from_center_size(
+                        pos2(view.center().x, view.top() + 64. + max_h * 0.5),
+                        disp,
+                    );
+                    p.image(tex.id(), r, UV, WHITE);
+                    r
+                } else {
+                    let r = Rect::from_center_size(
+                        pos2(view.center().x, view.top() + 64. + max_h * 0.5),
+                        vec2(max_w.min(720.), max_h.min(405.)),
+                    );
+                    p.rect_filled(r, 10., C::from_rgb(14, 12, 34));
+                    label(
+                        &p,
+                        r.center(),
+                        Align2::CENTER_CENTER,
+                        "Cargando en máxima calidad…",
+                        15.,
+                        true,
+                        MUTED,
+                    );
+                    r
+                };
+
+                // Left / Right circular arrow buttons
+                if count > 1 {
+                    let prev_r = Rect::from_center_size(
+                        pos2(view.left() + 44., img_rect.center().y),
+                        vec2(52., 52.),
+                    );
+                    let next_r = Rect::from_center_size(
+                        pos2(view.right() - 44., img_rect.center().y),
+                        vec2(52., 52.),
+                    );
+
+                    for (r, is_prev, id_s) in [(prev_r, true, "lb-prev"), (next_r, false, "lb-next")] {
+                        let hit = ui.interact(r, ui.id().with(id_s), Sense::click());
+                        p.circle_filled(
+                            r.center(),
+                            26.,
+                            C::from_white_alpha(if hit.hovered() { 56 } else { 30 }),
+                        );
+                        let c = r.center();
+                        let dx = if is_prev { -4.5 } else { 4.5 };
+                        let st = Stroke::new(2.6, WHITE);
+                        p.line_segment([c + vec2(-dx, -9.), c + vec2(dx, 0.)], st);
+                        p.line_segment([c + vec2(dx, 0.), c + vec2(-dx, 9.)], st);
+                        if hit.clicked() {
+                            pick = Some(if is_prev {
+                                (idx + count - 1) % count
+                            } else {
+                                (idx + 1) % count
+                            });
+                        }
+                    }
+
+                    // Bottom thumbnail strip (protect entire strip + gap above/between thumbnails from accidental close clicks)
+                    let thumb_w = 104.;
+                    let gap = 10.;
+                    let total_w = count as f32 * thumb_w + (count - 1) as f32 * gap;
+                    let strip_r = Rect::from_min_max(
+                        pos2(view.left() + 20., view.bottom() - strip_h),
+                        pos2(view.right() - 20., view.bottom() - 10.),
+                    );
+                    let strip_guard = Rect::from_min_max(
+                        pos2(view.left(), (strip_r.top() - 20.).max(img_rect.bottom())),
+                        view.max,
+                    );
+                    let _ = ui.interact(strip_guard, ui.id().with("lb-strip-guard"), Sense::click());
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(strip_r), |ui| {
+                        egui::ScrollArea::horizontal()
+                            .id_salt("lb-thumbs")
+                            .auto_shrink([false, true])
+                            .show(ui, |ui| {
+                                let pad = ((strip_r.width() - total_w) * 0.5).max(0.);
+                                let row = ui.allocate_space(vec2(total_w + pad * 2., thumb_h)).1;
+                                let painter = ui.painter();
+                                for i in 0..count {
+                                    let tile = Rect::from_min_size(
+                                        pos2(row.left() + pad + i as f32 * (thumb_w + gap), row.top()),
+                                        vec2(thumb_w, thumb_h),
+                                    );
+                                    let hit = ui.interact(tile, ui.id().with(("lb-th", i)), Sense::click());
+                                    let selected = i == idx;
+                                    let tex = shots
+                                        .get(i)
+                                        .and_then(|url| self.packs.media_textures.get(url))
+                                        .or_else(|| selected.then_some(frame.texture.as_ref()).flatten());
+                                    painter.rect_filled(tile, 3., FIELD);
+                                    if let Some(t) = tex {
+                                        image_fill(painter, t, tile, 3.);
+                                    }
+                                    if !selected && !hit.hovered() {
+                                        painter.rect_filled(tile, 3., C::from_black_alpha(110));
+                                    }
+                                    painter.rect_stroke(
+                                        tile,
+                                        3.,
+                                        Stroke::new(
+                                            if selected { 1.6 } else { 1. },
+                                            if selected {
+                                                WHITE
+                                            } else {
+                                                C::from_white_alpha(40)
+                                            },
+                                        ),
+                                        StrokeKind::Inside,
+                                    );
+                                    if hit.clicked() {
+                                        pick = Some(i);
+                                    }
+                                }
+                            });
+                    });
+                }
+
+                // Close when clicking on dark backdrop outside image/controls
+                let _ = ui.interact(img_rect, ui.id().with("lb-img"), Sense::click());
+                if backdrop_hit.clicked() {
+                    close = true;
+                }
+            });
+
+        if let Some(i) = pick {
+            self.packs.gallery.pick(i);
+            ctx.request_repaint();
+        }
+        if close {
+            self.gallery_lightbox = false;
+            ctx.request_repaint();
+        }
     }
 
     pub(super) fn close_art_picker(&mut self) -> bool {
@@ -640,6 +1590,18 @@ impl Dialog {
                     }
                 }
                 ResultMessage::Progress(message) => self.notice(message, false),
+                ResultMessage::ExportProgress(text, pct) => {
+                    self.export_progress = pct;
+                    self.notice(text, false);
+                }
+                ResultMessage::ExportDone(res) => {
+                    self.busy = false;
+                    self.export_progress = None;
+                    match res {
+                        Ok(msg) => self.notice(msg, false),
+                        Err(err) => self.notice(err, true),
+                    }
+                }
                 ResultMessage::Saved(result) => {
                     self.busy = false;
                     match result {
@@ -665,6 +1627,8 @@ impl Dialog {
         elapsed: Duration,
         reduced_motion: bool,
         backdrop: f32,
+        friends: &[String],
+        friend_heads: &std::collections::BTreeMap<String, Option<TextureHandle>>,
     ) -> (bool, Rect, Option<Rect>) {
         if self.art.is_none() {
             self.art = Some(Art::new(ctx, &self.draft, self.source.as_ref()));
@@ -688,17 +1652,19 @@ impl Dialog {
                 (view.y - 51.) / 2.,
             )
         };
-        let frame = Rect::from_min_size(pos2((view.x - w) / 2., center_y - h / 2.), vec2(w, h));
+        let base_frame = Rect::from_min_size(pos2((view.x - w) / 2., center_y - h / 2.), vec2(w, h));
+        let lower = pos2(6., 6.);
+        let upper = pos2((view.x - w - 6.).max(6.), (view.y - h - 6.).max(6.));
+        let clamped_min = (base_frame.min + self.drag_offset).clamp(lower, upper);
+        self.drag_offset = clamped_min - base_frame.min;
+        let frame = Rect::from_min_size(clamped_min, base_frame.size());
         let layer = windows_ui::preferences_layer();
         let transform = egui::emath::TSTransform::from_scaling(scale);
         ctx.set_transform_layer(layer, transform);
-        ui.painter().rect_filled(
-            screen,
-            0.,
-            C::from_black_alpha((146. * backdrop).round() as u8),
-        );
+        windows_ui::paint_modal_backdrop(ui, window, backdrop, 146.);
         let mut close = false;
         let picker_open = self.art_picker.is_some();
+        let lightbox_was_open = self.gallery_lightbox;
         egui::Area::new(layer.id)
             .order(layer.order)
             .fixed_pos(frame.min)
@@ -713,8 +1679,8 @@ impl Dialog {
                 windows_ui::shadow(ui.painter(), r, radius, 24);
                 windows_ui::dialog_frame(ui.painter(), r, radius, BG, stroke, phase);
                 if self.mode == Mode::Export {
-                    close = self.paint_export(ui, r);
-                } else if picker_open {
+                    close = self.paint_export(ui, r, elapsed, friends, friend_heads);
+                } else if picker_open || self.gallery_lightbox {
                     ui.scope_builder(egui::UiBuilder::new().disabled(), |ui| {
                         self.paint_form(ui, r, window, elapsed, reduced_motion);
                     });
@@ -722,6 +1688,9 @@ impl Dialog {
                     close = self.paint_form(ui, r, window, elapsed, reduced_motion);
                 }
             });
+        if lightbox_was_open {
+            self.paint_gallery_lightbox(ctx, Rect::from_min_size(Pos2::ZERO, view), transform);
+        }
         let mut picker_surface = None;
         if picker_open && let Some(picker) = &mut self.art_picker {
             let view = Rect::from_min_size(Pos2::ZERO, view);
@@ -737,7 +1706,7 @@ impl Dialog {
                 .constrain(false)
                 .show(ctx, |ui| {
                     ui.set_min_size(view.size());
-                    picker.paint(ui, view, r, phase, reduced_motion)
+                    picker.paint(ui, view, r, phase, elapsed, reduced_motion)
                 })
                 .inner;
             if let Some(choice) = choice {
@@ -749,13 +1718,28 @@ impl Dialog {
         (close, transform * frame, picker_surface)
     }
 
-    fn paint_export(&mut self, ui: &mut Ui, r: Rect) -> bool {
+    fn paint_export(
+        &mut self,
+        ui: &mut Ui,
+        r: Rect,
+        elapsed: Duration,
+        friends: &[String],
+        friend_heads: &std::collections::BTreeMap<String, Option<TextureHandle>>,
+    ) -> bool {
         let Some(source) = self.source.as_ref() else {
             return true;
         };
         let art = self.art.as_ref().unwrap();
         let p = ui.painter().clone();
         let at = r.min;
+        let hdr_drag = ui.interact(
+            rect(at, 0., 0., r.width(), 68.),
+            ui.id().with("inst-header-drag"),
+            Sense::drag(),
+        );
+        if hdr_drag.dragged() {
+            self.drag_offset += hdr_drag.drag_delta();
+        }
         let title = |p: &Painter, x, y, s: &str, size, ink| {
             label(p, at + vec2(x, y), Align2::LEFT_CENTER, s, size, true, ink)
         };
@@ -767,6 +1751,7 @@ impl Dialog {
             "PC A PC",
             Some((art, 0)),
             12.,
+            elapsed,
         );
         neon_pill(
             &p,
@@ -775,6 +1760,7 @@ impl Dialog {
             "EXPORTAR",
             Some((art, 1)),
             12.,
+            elapsed,
         );
         art.symbol(&p, 2, at + vec2(47., 96.), 42., C::WHITE);
         title(&p, 84., 85., "Instancia Seleccionada", 20., WHITE);
@@ -787,7 +1773,7 @@ impl Dialog {
             MUTED,
         );
         let card = rect(at, 28., 135., 524., 78.);
-        surface(&p, card, 14., FIELD, LINE);
+        p.rect_filled(card, 14., FIELD);
         image_fill(&p, &art.cover, rect(at, 43., 148., 84., 52.), 9.);
         let info = p.with_clip_rect(card.shrink(10.));
         title(&info, 139., 164., &source.name, 14., WHITE);
@@ -805,19 +1791,24 @@ impl Dialog {
         );
         art.symbol(&p, 3, at + vec2(39., 238.), 22., LAVENDER);
         title(&p, 59., 238., "Usuario de destino", 15.5, WHITE);
-        let response = input(
-            ui,
-            rect(at, 28., 257., 524., 46.),
-            "recipient",
-            &mut self.recipient,
-            "Escribe el usuario de tu amigo...",
-            15.,
-            24,
-            true,
-            !self.busy,
+        let input_r = rect(at, 28., 257., 524., 46.);
+        p.rect_filled(input_r, 14., FIELD);
+        let text_r = Rect::from_center_size(input_r.center(), vec2(input_r.width() - 28., 22.));
+        let response = ui.put(
+            text_r,
+            egui::TextEdit::singleline(&mut self.recipient)
+                .id_salt("recipient")
+                .font(FontId::proportional(15.))
+                .hint_text("Escribe el usuario de tu amigo...")
+                .text_color(WHITE)
+                .vertical_align(egui::Align::Center)
+                .frame(egui::Frame::NONE)
+                .margin(egui::Margin::ZERO)
+                .char_limit(24)
+                .interactive(!self.busy),
         );
         let banner = rect(at, 28., 319., 524., 67.);
-        surface(&p, banner, 14., FIELD, LINE);
+        p.rect_filled(banner, 14., FIELD);
         art.symbol(&p, 4, at + vec2(64., 351.), 34., C::WHITE);
         title(
             &p,
@@ -840,7 +1831,7 @@ impl Dialog {
         if !self.error.is_empty() {
             label(
                 &p,
-                at + vec2(28., 404.),
+                at + vec2(28., 400.),
                 Align2::LEFT_CENTER,
                 &self.error,
                 12.,
@@ -852,36 +1843,133 @@ impl Dialog {
                 },
             );
         }
+        if let Some(pct) = self.export_progress {
+            let track = rect(at, 28., 416., 524., 6.);
+            p.rect_filled(track, 3., C::from_rgba_unmultiplied(255, 255, 255, 22));
+            let fill = Rect::from_min_size(track.min, vec2(track.width() * pct.clamp(0.0, 1.0), track.height()));
+            p.rect_filled(fill, 3., CYAN);
+        }
         let y = r.height() - 60.;
         if button(
             ui,
             rect(at, 387., y, 165., 40.),
             "send",
-            "Enviar invitación",
+            if self.busy { "Enviando…" } else { "Enviar invitación" },
             true,
             !self.busy,
         )
         .clicked()
-            || (response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+            || (!self.busy && response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
         {
-            let name = self.recipient.trim().trim_start_matches('@');
-            if !crate::minecraft::valid_username(name) {
+            let name = self.recipient.trim().trim_start_matches('@').to_owned();
+            if !crate::minecraft::valid_username(&name) {
                 self.notice("Escribe un nombre de usuario válido.".into(), true);
+            } else if !crate::minecraft::valid_username(&self.sender) {
+                self.notice("Inicia sesión en Perfil antes de enviar una instancia.".into(), true);
             } else {
-                self.notice("El envío PC a PC requiere WebView2.".into(), true);
+                let inst = source.clone();
+                let sender = self.sender.clone();
+                self.busy = true;
+                self.export_progress = None;
+                self.notice("Empaquetando instancia…".into(), false);
+                let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+                self.export_cancel = cancel.clone();
+                let tx = self.tx.clone();
+                let wake = self.wake.clone();
+                std::thread::spawn(move || {
+                    let tx_p = tx.clone();
+                    let wake_p = wake.clone();
+                    let res = super::share::send_to_friend(&sender, &name, &inst, &cancel, |msg, pct| {
+                        let _ = tx_p.send(ResultMessage::ExportProgress(msg.to_owned(), pct));
+                        let _ = wake_p.send_event(());
+                    });
+                    let _ = tx.send(ResultMessage::ExportDone(res));
+                    let _ = wake.send_event(());
+                });
             }
         }
         if button(
             ui,
             rect(at, 269., y, 114., 40.),
             "cancel",
-            "Cancelar",
+            if self.busy { "Detener" } else { "Cancelar" },
             false,
-            !self.busy,
+            true,
         )
         .clicked()
         {
-            close = true;
+            if self.busy {
+                self.export_cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+                self.notice("Cancelando envío…".into(), false);
+            } else {
+                close = true;
+            }
+        }
+        if !self.busy {
+            let q = self.recipient.trim().trim_start_matches('@').to_ascii_lowercase();
+            let mut suggestions: Vec<&String> = Vec::new();
+            if !q.is_empty() && !friends.is_empty() {
+                let exact = friends.iter().any(|f| f.eq_ignore_ascii_case(&q));
+                if !exact {
+                    for f in friends {
+                        if f.to_ascii_lowercase().starts_with(&q) {
+                            suggestions.push(f);
+                        }
+                    }
+                    for f in friends {
+                        let fl = f.to_ascii_lowercase();
+                        if !fl.starts_with(&q) && fl.contains(&q) {
+                            suggestions.push(f);
+                        }
+                    }
+                    suggestions.truncate(4);
+                }
+            }
+            if !suggestions.is_empty() {
+                let dd_h = suggestions.len() as f32 * 36. + 8.;
+                let dd_r = Rect::from_min_size(
+                    pos2(input_r.left(), input_r.bottom() + 6.),
+                    vec2(input_r.width(), dd_h),
+                );
+                let dp = ui.painter().clone();
+                dp.rect_filled(dd_r, 12., C::from_rgb(16, 15, 34));
+                dp.rect_stroke(
+                    dd_r,
+                    12.,
+                    Stroke::new(1., C::from_rgba_unmultiplied(139, 92, 246, 70)),
+                    egui::StrokeKind::Inside,
+                );
+                for (idx, friend) in suggestions.iter().enumerate() {
+                    let row_r = Rect::from_min_size(
+                        pos2(dd_r.left() + 4., dd_r.top() + 4. + idx as f32 * 36.),
+                        vec2(dd_r.width() - 8., 34.),
+                    );
+                    let hit = interact(ui, row_r, ("export-friend", idx));
+                    if hit.hovered() {
+                        dp.rect_filled(row_r, 8., C::from_rgba_unmultiplied(124, 58, 237, 56));
+                    }
+                    let av_r = Rect::from_min_size(
+                        pos2(row_r.left() + 10., row_r.center().y - 11.),
+                        vec2(22., 22.),
+                    );
+                    if let Some(Some(tex)) = friend_heads.get(friend.as_str()) {
+                        image_fill(&dp, tex, av_r, 6.);
+                    } else {
+                        dp.rect_filled(av_r, 6., C::from_rgba_unmultiplied(139, 92, 246, 45));
+                    }
+                    title(
+                        &dp,
+                        av_r.right() - at.x + 10.,
+                        row_r.center().y - at.y,
+                        friend,
+                        13.5,
+                        WHITE,
+                    );
+                    if hit.clicked() {
+                        self.recipient = (*friend).clone();
+                    }
+                }
+            }
         }
         close && !self.busy
     }
@@ -896,25 +1984,27 @@ impl Dialog {
         }
         let p = ui.painter().clone();
         let at = r.min;
-        let edit = self.mode == Mode::Edit;
-        let title_w = if edit { 179. } else { 174. };
-        neon_pill(
-            &p,
-            rect(at, 26., 18., title_w, 34.),
-            CYAN,
-            if edit {
-                "EDITAR INSTANCIA"
-            } else {
-                "CREAR INSTANCIA"
-            },
-            None,
-            16.,
+        let hdr_drag = ui.interact(
+            rect(at, 0., 0., r.width(), 68.),
+            ui.id().with("inst-header-drag"),
+            Sense::drag(),
         );
+        if hdr_drag.dragged() {
+            self.drag_offset += hdr_drag.drag_delta();
+        }
+        let edit = self.mode == Mode::Edit;
+        let title = if edit { "EDITAR INSTANCIA" } else { "CREAR INSTANCIA" };
+        let title_galley = pill_galley(&p, title, 16., CYAN);
+        let title_glow = pill_galley(&p, title, 16., C::from_rgba_unmultiplied(6, 243, 232, 6));
+        // Legacy `.create-inst-title-pill`: `padding: 0 13px; min-height: 34px; width: fit-content`.
+        let pill = rect(at, 26., 18., (title_galley.size().x + 26.).round(), 34.);
+        neon_pill_galley(&p, pill, CYAN, &title_galley, Some(&title_glow), None, elapsed);
         if edit {
-            let header = p.with_clip_rect(rect(at, 215., 5., r.width() - 245., 58.));
+            let name_x = (pill.right() + 10.) - at.x;
+            let header = p.with_clip_rect(rect(at, name_x, 5., (r.width() - name_x - 30.).max(40.), 58.));
             label(
                 &header,
-                at + vec2(215., 35.),
+                at + vec2(name_x, 35.),
                 Align2::LEFT_CENTER,
                 &self.original.name,
                 20.,
@@ -936,7 +2026,7 @@ impl Dialog {
             Stroke::new(1., C::from_white_alpha(27)),
             StrokeKind::Inside,
         );
-        let cover_button = interact(ui, cover, "cover").on_hover_text("Cambiar portada");
+        let cover_button = interact(ui, cover, "cover");
         if cover_button.hovered() {
             p.rect_filled(cover, 12., C::from_black_alpha(100));
             self.art
@@ -950,7 +2040,7 @@ impl Dialog {
         }
         let name_at = cover.left_bottom() + vec2(0., 7.);
         let icon = rect(name_at, 8., 4., 50., 50.);
-        let icon_click = interact(ui, icon, "icon").on_hover_text("Cambiar icono");
+        let icon_click = interact(ui, icon, "icon");
         if icon_click.clicked() && !self.busy {
             self.open_art_picker(ArtKind::Icon, reduced_motion);
             ui.ctx().request_repaint();
@@ -1157,9 +2247,180 @@ impl Dialog {
         )
         .clicked();
         let close = button(ui, cancel, "cancel", "Cancelar", false, !self.busy).clicked();
+
+        // Bottom-center IkaBoost toggle + info button (Custom / Edit mode)
+        let mut boost_info_anchor: Option<(Rect, Rect, f32)> = None;
+        let message_right = if self.custom {
+            let label_text = "Activar IkaBoost";
+            let label_w = text_width(&p, label_text, 12.5, true);
+            let sw_w = 34.;
+            let info_d = 20.;
+            let pill_w = 12. + sw_w + 9. + label_w + 8. + info_d + 10.;
+            let pill_h = 34.;
+            let max_x = (cancel.left() - 14. - pill_w).max(r.left() + 24.);
+            let pill_x = (r.center().x - pill_w * 0.5).clamp(r.left() + 24., max_x);
+            let boost_r = Rect::from_min_size(
+                pos2(pill_x, save.center().y - pill_h * 0.5),
+                vec2(pill_w, pill_h),
+            );
+            let supported = self.draft.boost_supported();
+            let active = self.draft.boost_active();
+
+            let info_r = Rect::from_center_size(
+                pos2(boost_r.right() - 10. - info_d * 0.5, boost_r.center().y),
+                vec2(info_d, info_d),
+            );
+            let toggle_r = Rect::from_min_max(boost_r.min, pos2(info_r.left() - 4., boost_r.bottom()));
+
+            let mut toggle_resp = ui.interact(
+                toggle_r,
+                ui.id().with("ikaboost-toggle"),
+                if supported && !self.busy {
+                    Sense::click()
+                } else {
+                    Sense::hover()
+                },
+            );
+            if !supported {
+                toggle_resp = toggle_resp
+                    .on_hover_cursor(egui::CursorIcon::NotAllowed)
+                    ;
+            }
+            let info_resp = ui
+                .interact(info_r, ui.id().with("ikaboost-info"), Sense::click())
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+
+            if toggle_resp.clicked() && supported && !self.busy {
+                let next = !active;
+                self.draft.ika_boost = if edit
+                    && next == self.original.boost_active()
+                    && self.draft.version == self.original.version
+                    && self.draft.loader == self.original.loader
+                {
+                    self.original.ika_boost
+                } else {
+                    Some(next)
+                };
+                ui.ctx().request_repaint();
+            }
+            if info_resp.clicked() {
+                self.boost_info_pinned = !self.boost_info_pinned;
+                ui.ctx().request_repaint();
+            }
+
+            let active = self.draft.boost_active();
+
+            // Animated pill switch
+            let anim = if reduced_motion {
+                f32::from(active)
+            } else {
+                ui.ctx()
+                    .animate_bool_with_time(ui.id().with("ikaboost-anim"), active, 0.16)
+            };
+            let sw_r = Rect::from_center_size(
+                pos2(boost_r.left() + 12. + sw_w * 0.5, boost_r.center().y),
+                vec2(sw_w, 18.),
+            );
+            let track_fill = if !supported {
+                C::from_rgb(26, 28, 44)
+            } else {
+                let off = [36., 38., 62.];
+                let on = [124., 58., 237.];
+                C::from_rgb(
+                    (off[0] + (on[0] - off[0]) * anim).round() as u8,
+                    (off[1] + (on[1] - off[1]) * anim).round() as u8,
+                    (off[2] + (on[2] - off[2]) * anim).round() as u8,
+                )
+            };
+            if supported && active {
+                p.rect_filled(sw_r, 9., track_fill);
+            } else {
+                let track_edge = if !supported {
+                    C::from_white_alpha(18)
+                } else {
+                    C::from_white_alpha(40)
+                };
+                surface(&p, sw_r, 9., track_fill, track_edge);
+            }
+            let knob_x = sw_r.left() + 9. + (sw_r.width() - 18.) * anim;
+            p.circle_filled(
+                pos2(knob_x, sw_r.center().y),
+                6.5,
+                if !supported {
+                    DIM
+                } else if active {
+                    WHITE
+                } else {
+                    MUTED
+                },
+            );
+
+            // Label
+            label(
+                &p,
+                pos2(sw_r.right() + 9., boost_r.center().y),
+                Align2::LEFT_CENTER,
+                label_text,
+                12.5,
+                true,
+                if !supported {
+                    DIM
+                } else if active {
+                    WHITE
+                } else {
+                    C::from_rgb(203, 213, 225)
+                },
+            );
+
+            // Info button ("i")
+            let info_hot = info_resp.hovered() || self.boost_info_pinned;
+            let info_anim = if reduced_motion {
+                f32::from(info_hot)
+            } else {
+                ui.ctx()
+                    .animate_bool_with_time(ui.id().with("ikaboost-info-anim"), info_hot, 0.16)
+            };
+            let info_radius = info_d * 0.5 + info_anim * 1.0;
+            let info_fill = C::from_rgba_unmultiplied(
+                (255.0 + (6.0 - 255.0) * info_anim).round() as u8,
+                (255.0 + (243.0 - 255.0) * info_anim).round() as u8,
+                (255.0 + (232.0 - 255.0) * info_anim).round() as u8,
+                (14.0 + (34.0 - 14.0) * info_anim).round() as u8,
+            );
+            p.circle_filled(info_r.center(), info_radius, info_fill);
+            if info_anim > 0.01 {
+                p.circle_stroke(
+                    info_r.center(),
+                    info_radius,
+                    Stroke::new(1., CYAN.gamma_multiply(0.85 * info_anim)),
+                );
+            }
+            let info_fg = C::from_rgb(
+                (MUTED.r() as f32 + (CYAN.r() as f32 - MUTED.r() as f32) * info_anim).round() as u8,
+                (MUTED.g() as f32 + (CYAN.g() as f32 - MUTED.g() as f32) * info_anim).round() as u8,
+                (MUTED.b() as f32 + (CYAN.b() as f32 - MUTED.b() as f32) * info_anim).round() as u8,
+            );
+            label(
+                &p,
+                info_r.center() + vec2(0., 0.5),
+                Align2::CENTER_CENTER,
+                "i",
+                11.5,
+                true,
+                info_fg,
+            );
+
+            if info_hot || info_anim > 0.01 {
+                boost_info_anchor = Some((boost_r, info_r, info_anim));
+            }
+            boost_r.left() - 12.
+        } else {
+            cancel.left()
+        };
+
         let message = p.with_clip_rect(Rect::from_min_max(
             pos2(r.left() + 23., bottom),
-            pos2(cancel.left(), r.bottom()),
+            pos2(message_right.max(r.left() + 24.), r.bottom()),
         ));
         if !self.error.is_empty() {
             label(
@@ -1167,7 +2428,7 @@ impl Dialog {
                 pos2(r.left() + 24., save.center().y),
                 Align2::LEFT_CENTER,
                 &self.error,
-                12.,
+                12.5,
                 true,
                 if self.is_error {
                     C::from_rgb(253, 172, 172)
@@ -1195,6 +2456,7 @@ impl Dialog {
                         || self.draft.java_runtime != self.original.java_runtime,
                     "Java",
                 ),
+                (self.draft.ika_boost != self.original.ika_boost, "IkaBoost"),
                 (self.draft.cover.is_some(), "Portada"),
                 (self.draft.icon.is_some(), "Icono"),
             ]
@@ -1208,8 +2470,8 @@ impl Dialog {
                     at,
                     Align2::LEFT_CENTER,
                     "Sin cambios todavía: lo que elijas distinto aparecerá aquí.",
-                    12.,
-                    false,
+                    12.5,
+                    true,
                     DIM,
                 );
             } else {
@@ -1222,24 +2484,18 @@ impl Dialog {
                         "cambios"
                     }
                 );
-                label(&message, at, Align2::LEFT_CENTER, &count, 12., true, AMBER);
-                let mut x = at.x + text_width(&message, &count, 12., true) + 9.;
+                label(&message, at, Align2::LEFT_CENTER, &count, 12.5, true, AMBER);
+                let mut x = at.x + text_width(&message, &count, 12.5, true) + 9.;
                 for change in changes {
-                    let w = text_width(&message, change, 11., true) + 18.;
-                    let tag = rect(pos2(x, at.y), 0., -10., w, 20.);
-                    surface(
-                        &message,
-                        tag,
-                        10.,
-                        C::from_rgb(40, 31, 31),
-                        C::from_rgb(110, 80, 34),
-                    );
+                    let w = text_width(&message, change, 12., true) + 18.;
+                    let tag = rect(pos2(x, at.y), 0., -11., w, 22.);
+                    message.rect_filled(tag, 11., C::from_rgb(40, 31, 31));
                     label(
                         &message,
                         tag.center(),
                         Align2::CENTER_CENTER,
                         change,
-                        11.,
+                        12.,
                         true,
                         C::from_rgb(253, 230, 138),
                     );
@@ -1251,16 +2507,27 @@ impl Dialog {
                         || self.original.loader != self.draft.loader
                         || self.original.loader_version != self.draft.loader_version)
                 {
+                    let full = format!(
+                        "Tienes {} mods: revisa que sean compatibles",
+                        source.mod_count
+                    );
+                    let short = format!("Tienes {} mods: revisa compatibilidad", source.mod_count);
+                    let compact = format!("{} mods", source.mod_count);
+                    let avail = message_right - (x + 4.);
+                    let warn = if text_width(&message, &full, 12., true) <= avail {
+                        full
+                    } else if text_width(&message, &short, 12., true) <= avail {
+                        short
+                    } else {
+                        compact
+                    };
                     label(
                         &message,
-                        at + vec2(0., 16.),
+                        pos2(x + 4., at.y),
                         Align2::LEFT_CENTER,
-                        &format!(
-                            "Tienes {} mods: revisa que sean compatibles",
-                            source.mod_count
-                        ),
-                        11.,
-                        false,
+                        &warn,
+                        12.,
+                        true,
                         C::from_rgb(252, 165, 165),
                     );
                 }
@@ -1333,6 +2600,21 @@ impl Dialog {
                         result.map(|path| (path, format!("Modpack instalado: {}", draft.name))),
                     )
                 });
+            }
+        }
+        if let Some((boost_r, info_r, pop_anim)) = boost_info_anchor {
+            let pop = paint_boost_info(ui, r, boost_r, info_r, &self.draft, pop_anim);
+            if self.boost_info_pinned
+                && ui.input(|i| {
+                    i.key_pressed(egui::Key::Escape)
+                        || (i.pointer.primary_clicked()
+                            && i.pointer
+                                .interact_pos()
+                                .is_some_and(|pos| !pop.contains(pos) && !info_r.contains(pos)))
+                })
+            {
+                self.boost_info_pinned = false;
+                ui.ctx().request_repaint();
             }
         }
         close
@@ -1747,14 +3029,14 @@ impl Dialog {
                 (w - 325.).max(62.),
                 21.,
             );
-            if let Some((_, error)) = self
+            if let Some((_, _error)) = self
                 .packs
                 .search_error
                 .as_ref()
                 .filter(|(failed, _)| failed == &key)
             {
                 if small_button(ui, status, "retry-packs", "Reintentar", false)
-                    .on_hover_text(error)
+                    
                     .clicked()
                 {
                     self.query_packs();
@@ -1919,10 +3201,7 @@ impl Dialog {
                 WHITE,
             );
             if response
-                .on_hover_text(format!(
-                    "{} · {} descargas",
-                    project.title, project.downloads
-                ))
+                
                 .clicked()
                 && !self.busy
             {
@@ -2008,9 +3287,36 @@ impl Dialog {
             animate_gallery,
         );
         if let Some(url) = frame.request {
+            self.packs.lightbox_requested.insert(url.clone());
             self.background(move || {
-                let image = modpacks::artwork(&url, 720);
+                let image = modpacks::artwork(&url, 1920);
                 ResultMessage::PackImage(url, image)
+            });
+        }
+        let missing: Vec<String> = shots
+            .iter()
+            .filter(|url| {
+                self.packs.gallery.cached_full(url).is_none()
+                    && self.packs.lightbox_requested.insert((*url).clone())
+            })
+            .cloned()
+            .collect();
+        if !missing.is_empty() {
+            let tx = self.tx.clone();
+            let wake = self.wake.clone();
+            std::thread::spawn(move || {
+                std::thread::scope(|s| {
+                    for url in missing {
+                        let tx = tx.clone();
+                        let wake = wake.clone();
+                        s.spawn(move || {
+                            let image = modpacks::artwork(&url, 1920);
+                            if tx.send(ResultMessage::PackImage(url, image)).is_ok() {
+                                let _ = wake.send_event(());
+                            }
+                        });
+                    }
+                });
             });
         }
         let artwork = self.packs.thumbnails.get(&project.id);
@@ -2034,21 +3340,30 @@ impl Dialog {
                     &p,
                     previous,
                     hero,
-                    -direction * 0.28 * t,
-                    1.04 + 0.01 * t,
-                    1. - t,
+                    -direction * 0.28 * *t,
+                    [0., 0.],
+                    1.02 + 0.04 * *t,
+                    1. - *t,
                 );
                 gallery_image(
                     &p,
                     texture,
                     hero,
-                    direction * 0.28 * (1. - t),
-                    1.01 + 0.07 * (1. - t),
+                    direction * 0.28 * (1. - *t),
+                    [0., 0.],
+                    frame.zoom + 0.06 * (1. - *t),
                     *t,
                 );
             } else {
-                gallery_image(&p, texture, hero, 0., 1.04, 1.);
+                gallery_image(&p, texture, hero, 0., frame.pan, frame.zoom, 1.);
             }
+        }
+        let hero_hit = ui
+            .interact(hero, ui.id().with("pack-gallery-zoom"), Sense::click())
+            .on_hover_cursor(egui::CursorIcon::ZoomIn);
+        if hero_hit.clicked() {
+            self.gallery_lightbox = true;
+            ui.ctx().request_repaint();
         }
         let shot_text = format!("Captura {}/{count}", frame.index + 1);
         let shot_badge = rect(hero.right_bottom(), -86., -27., 76., 22.);
@@ -2140,7 +3455,7 @@ impl Dialog {
                                     StrokeKind::Inside,
                                 );
                                 if button
-                                    .on_hover_text(format!("Captura {} de {count}", i + 1))
+                                    
                                     .clicked()
                                 {
                                     pick = Some(i);
@@ -2220,7 +3535,7 @@ impl Dialog {
             false,
             MUTED,
         );
-        let site_click = interact(ui, site, "pack-web").on_hover_text(&project.web_url);
+        let site_click = interact(ui, site, "pack-web");
         surface(
             &p,
             site,
@@ -2296,7 +3611,7 @@ impl Dialog {
                             &format!("Minecraft {} · {}", version.minecraft, version.loader),
                             i == self.packs.release,
                         )
-                        .on_hover_text(&version.title)
+                        
                         .clicked()
                             && !self.busy
                         {
@@ -2350,7 +3665,7 @@ impl Dialog {
             let reserve = if width > 460. { 174. } else { 132. };
             footer.max.x -= reserve;
             surface(&p, footer, 8., FIELD, LINE);
-            let response = interact(ui, footer, "pack-version-picker").on_hover_text(&title);
+            let response = interact(ui, footer, "pack-version-picker");
             label(
                 &p.with_clip_rect(footer.shrink2(vec2(12., 1.))),
                 footer.left_center() + vec2(13., 0.),
@@ -2382,7 +3697,7 @@ impl Dialog {
             if response.clicked() && !self.busy {
                 self.packs.release_open = !self.packs.release_open;
             }
-        } else if let Some(Err(error)) = self.packs.detail.as_ref().map(|d| &d.versions) {
+        } else if let Some(Err(_error)) = self.packs.detail.as_ref().map(|d| &d.versions) {
             retry = small_button(
                 ui,
                 footer,
@@ -2390,7 +3705,7 @@ impl Dialog {
                 "No se pudieron cargar las versiones · Reintentar",
                 false,
             )
-            .on_hover_text(error)
+            
             .clicked();
         } else {
             surface(&p, footer, 8., FIELD, LINE);
@@ -2424,7 +3739,7 @@ impl Dialog {
         art.symbol(&p, 10, right.min + vec2(30., 29.), 25., VIOLET);
         label(
             &p.with_clip_rect(right),
-            right.min + vec2(57., if edit { 23. } else { 29. }),
+            right.min + vec2(57., 29.),
             Align2::LEFT_CENTER,
             "Loader",
             16.,
@@ -2432,7 +3747,7 @@ impl Dialog {
             WHITE,
         );
 
-        surface(&p, left, 14., C::from_rgb(12, 12, 29), NONE);
+        surface(&p, left, 14., CARD, NONE);
         art.symbol(&p, 9, left.min + vec2(28., 28.), 26., VIOLET);
         let heading = p.with_clip_rect(left);
         label(
@@ -2446,6 +3761,8 @@ impl Dialog {
         );
         if edit {
             changed_outline(&p, left, 14., self.draft.version != self.original.version);
+        }
+        if edit && self.draft.version != self.original.version {
             diff_chip(
                 &p,
                 left.min + vec2(54., 40.),
@@ -2465,29 +3782,44 @@ impl Dialog {
                 MUTED,
             );
         }
-        let field = rect(left.min, 12., 53., w - 26., 28.);
-        magnifier(&p, field.left_center() + vec2(6., 0.));
+        let field = rect(left.min, 14., 54., w - 28., 28.);
         let search = input(
             ui,
-            Rect::from_min_max(field.min + vec2(21., 0.), field.max),
+            Rect::from_min_max(field.min + vec2(22., 0.), field.max),
             "version-search",
             &mut self.query,
-            "",
-            12.5,
+            "Buscar versión...",
+            13.,
             30,
             false,
             !self.busy,
         )
-        .on_hover_text("Buscar versión…");
+        ;
+        let search_focus = ui.ctx().animate_bool_with_time(
+            search.id.with("focus-line"),
+            search.has_focus(),
+            if reduced_motion { 0. } else { 0.22 },
+        );
+        let icon_color = DIM.lerp_to_gamma(C::from_rgb(117, 56, 255), search_focus);
+        magnifier_tinted(&p, field.left_center() + vec2(7., 0.), icon_color);
         p.hline(
             field.x_range(),
             field.bottom(),
-            Stroke::new(1., C::from_white_alpha(48)),
+            Stroke::new(1.5, C::from_white_alpha(46)),
         );
-        let drum = rect(left.min, 12., 86., w - 26., (left.height() - 92.).max(0.));
+        if search_focus > 0.01 {
+            let half = field.width() * 0.5 * search_focus;
+            let mid = field.center().x;
+            p.line_segment(
+                [pos2(mid - half, field.bottom()), pos2(mid + half, field.bottom())],
+                Stroke::new(2., C::from_rgb(117, 56, 255)),
+            );
+        }
+        let drum = rect(left.min, 14., 90., w - 28., (left.height() - 102.).max(0.));
         if drum.height() >= 36. {
             let query = self.query.trim();
             let current = &self.draft.version;
+            let latest_version = self.versions.first().map(String::as_str);
             let source = self.versions.iter().filter(|v| v.contains(query));
             let mut choices = source.collect::<Vec<_>>();
             if !current.is_empty() && current.contains(query) && !choices.contains(&current) {
@@ -2499,8 +3831,8 @@ impl Dialog {
             if choices.is_empty() {
                 center_notice(ui, drum, "No se encontraron versiones coincidentes.");
             } else {
-                const ROW: f32 = 44.;
-                let center = Rect::from_center_size(drum.center(), vec2(w - 52., ROW));
+                const ROW: f32 = 46.;
+                let center = Rect::from_center_size(drum.center(), vec2((drum.width() - 24.).max(40.), 44.));
                 let hit = Rect::from_min_max(
                     pos2(field.left(), field.bottom() + 1.),
                     pos2(field.right(), drum.bottom()),
@@ -2599,49 +3931,92 @@ impl Dialog {
                         },
                     )
                 };
-                paint_version_lens(&painter, drum, center);
+                if response.has_focus() {
+                    p.rect_stroke(
+                        drum,
+                        12.,
+                        Stroke::new(1.5, C::from_rgb(168, 85, 247)),
+                        StrokeKind::Inside,
+                    );
+                }
+                paint_version_lens(&painter, center);
+                let pointer_pos = ui.input(|inp| inp.pointer.hover_pos());
                 for index in (shown.floor() as usize).saturating_sub(3)
                     ..=(shown.ceil() as usize + 3).min(choices.len() - 1)
                 {
                     let offset = index as f32 - shown;
                     let distance = offset.abs();
-                    let neighbor = C::from_rgba_unmultiplied(148, 163, 184, 107);
-                    let far = C::from_rgba_unmultiplied(100, 116, 139, 37);
+                    let y = center.center().y + ROW * offset;
+                    let at = pos2(center.center().x, y + 1.);
+                    let row_hovered = response.hovered()
+                        && pointer_pos.is_some_and(|pos| {
+                            drum.contains(pos) && (pos.y - y).abs() < ROW * 0.5
+                        });
+                    let neighbor = if row_hovered && distance >= 0.7 {
+                        C::from_rgba_unmultiplied(255, 255, 255, 217)
+                    } else {
+                        C::from_rgba_unmultiplied(148, 163, 184, 115)
+                    };
+                    let far = C::from_rgba_unmultiplied(100, 116, 139, 51);
                     let (size, ink) = if distance < 1. {
                         (
-                            24. - 8. * distance,
+                            23.5 - 7.5 * distance,
                             C::WHITE.lerp_to_gamma(neighbor, distance),
                         )
                     } else if distance < 2. {
                         (
-                            16. - 3. * (distance - 1.),
+                            16. - 2.5 * (distance - 1.),
                             neighbor.lerp_to_gamma(far, distance - 1.),
                         )
                     } else {
-                        (13., far.gamma_multiply((3. - distance).clamp(0., 1.)))
+                        (13.5, far.gamma_multiply((3. - distance).clamp(0., 1.)))
                     };
-                    let y = center.center().y + ROW * offset;
-                    let at = pos2(center.center().x, y + 1.);
-                    let fade = ((1. - (y - drum.center().y).abs() / (drum.height() * 0.5)) / 0.26)
+                    let fade = ((1. - (y - drum.center().y).abs() / (drum.height() * 0.5)) / 0.24)
                         .clamp(0., 1.);
                     if distance < 0.7 {
+                        let strength = (1. - distance / 0.7).max(0.);
                         paint_version_glow(
                             &painter,
                             at,
                             choices[index],
                             size,
-                            (1. - distance / 0.7).max(0.),
+                            strength,
+                            fade,
+                        );
+                    } else {
+                        label(
+                            &painter,
+                            at,
+                            Align2::CENTER_CENTER,
+                            choices[index],
+                            size,
+                            false,
+                            ink.gamma_multiply(fade),
                         );
                     }
-                    label(
-                        &painter,
-                        at,
-                        Align2::CENTER_CENTER,
-                        choices[index],
-                        size,
-                        true,
-                        ink.gamma_multiply(fade),
-                    );
+                    if distance < 0.65 && latest_version == Some(choices[index].as_str()) {
+                        let tag_alpha = ((1. - distance / 0.65) * fade).clamp(0., 1.);
+                        let tag_text = "Último";
+                        let tw = text_width(&painter, tag_text, 9., true) + 14.;
+                        let tag_rect = Rect::from_center_size(
+                            pos2(center.right() - 18. - tw * 0.5, y),
+                            vec2(tw, 17.),
+                        );
+                        painter.rect_filled(
+                            tag_rect,
+                            8.5,
+                            C::from_rgba_unmultiplied(139, 92, 246, (42. * tag_alpha) as u8),
+                        );
+                        label(
+                            &painter,
+                            tag_rect.center(),
+                            Align2::CENTER_CENTER,
+                            tag_text,
+                            9.,
+                            true,
+                            C::from_rgba_unmultiplied(196, 181, 253, (255. * tag_alpha) as u8),
+                        );
+                    }
                 }
                 if !self.busy
                     && response.enabled()
@@ -2720,12 +4095,7 @@ impl Dialog {
         }
 
         let size = (panel.width() - 30. - 12.) / 3.;
-        let first_row = match (edit, compact) {
-            (true, true) => 57.,
-            (true, false) => 64.,
-            (false, true) => 45.,
-            (false, false) => 53.,
-        };
+        let first_row = if compact { 45. } else { 53. };
         let tab_h = if compact { 24. } else { 29. };
         let tab_gap = if compact { 3. } else { 6. };
         let colors = [
@@ -2741,9 +4111,9 @@ impl Dialog {
             let next = loader_label(&self.draft.loader, &self.draft.loader_version);
             diff_chip(
                 &p,
-                panel.min + vec2(57., 45.),
-                false,
-                panel.width() - 66.,
+                panel.right_top() + vec2(-14., 29.),
+                true,
+                (panel.width() - 125.).max(72.),
                 &orig,
                 Some(&next),
             );
@@ -2765,13 +4135,13 @@ impl Dialog {
                 && self.original.loader == loader;
             let enabled =
                 !versions.is_some_and(|r| r.as_ref().is_ok_and(Vec::is_empty)) || installed;
-            let hint = match versions {
+            let _hint = match versions {
                 Some(Ok(v)) if !v.is_empty() => format!("{} versiones", v.len()),
                 Some(Ok(_)) if !installed => format!("{loader} no disponible para Minecraft {mc}"),
                 Some(Err(e)) => e.clone(),
                 _ => loader.into(),
             };
-            let click = interact(ui, cell, ("loader", i)).on_hover_text(hint);
+            let click = interact(ui, cell, ("loader", i));
             let tint = if enabled || active {
                 colors[i]
             } else {
@@ -2934,7 +4304,7 @@ impl Dialog {
                     release.recommended,
                     self.draft.loader_version == release.version,
                 )
-                .on_hover_text(release.kind)
+                
                 .clicked()
                 {
                     picked = Some(release.version.clone());
@@ -2942,11 +4312,11 @@ impl Dialog {
             }
             if releases.is_empty() {
                 match versions {
-                    Some(Err(e)) => {
+                    Some(Err(_e)) => {
                         let row = ui.allocate_space(vec2(list.width() - 9., 27.)).1;
                         retry =
                             small_button(ui, row, "retry-loaders", "Reintentar consulta", false)
-                                .on_hover_text(e)
+                                
                                 .clicked();
                     }
                     Some(Ok(_)) if current.is_none() => {
@@ -3032,7 +4402,7 @@ impl Dialog {
             break;
         }
         let filter_click = interact(ui, filter, "java-filter")
-            .on_hover_text(format!("Solo recomendado: Java {rec}"));
+            ;
         let check = Rect::from_center_size(filter.left_center() + vec2(14., 0.), vec2(15., 15.));
         surface(
             &p,
@@ -3428,7 +4798,7 @@ impl Dialog {
                     false,
                     MUTED,
                 );
-                if response.on_hover_text(entry.label).clicked() && vendor != i {
+                if response.clicked() && vendor != i {
                     pick_vendor = Some(i);
                 }
             }
@@ -3544,7 +4914,7 @@ impl Dialog {
                     installed,
                     active,
                 )
-                .on_hover_text(format!("{} · {} · {}", b.version, info, b.package))
+                
                 .clicked()
                     && !active
                 {
@@ -3568,7 +4938,7 @@ impl Dialog {
                         .color(MUTED),
                     );
                 }
-                Some(Err(e)) => {
+                Some(Err(_e)) => {
                     let row = ui.allocate_space(vec2(columns[2].width() - 8., 27.)).1;
                     retry = small_button(
                         ui,
@@ -3577,7 +4947,7 @@ impl Dialog {
                         "Sin conexión · Reintentar",
                         false,
                     )
-                    .on_hover_text(e)
+                    
                     .clicked();
                 }
                 _ => {}
@@ -3717,7 +5087,7 @@ fn paint_pack_description(
                                     egui::Label::new(rich.color(LAVENDER).underline())
                                         .sense(Sense::click()),
                                 )
-                                .on_hover_text(link)
+                                
                                 .clicked()
                             {
                                 open_pack_url(link);
@@ -4021,55 +5391,127 @@ fn label(p: &Painter, at: Pos2, align: Align2, s: &str, size: f32, bold: bool, c
     );
 }
 
-fn paint_version_lens(p: &Painter, drum: Rect, lens: Rect) {
-    let edge = C::from_rgb(12, 12, 29);
-    let center = C::from_rgb(12, 10, 30);
-    let upper = Rect::from_min_max(drum.min, pos2(drum.right(), lens.top()));
-    let lower = Rect::from_min_max(pos2(drum.left(), lens.bottom()), drum.max);
-    gradient_rect(p, upper, [edge, edge, center, center]);
-    gradient_rect(p, lower, [center, center, edge, edge]);
-    p.rect_filled(
-        Rect::from_x_y_ranges(drum.x_range(), lens.y_range()),
-        0.,
-        center,
-    );
+fn paint_version_lens(p: &Painter, lens: Rect) {
+    if !lens.is_positive() {
+        return;
+    }
+    let radius = 8.0_f32.min(lens.width() * 0.5).min(lens.height() * 0.5);
+    // Subtle outer box-shadow matching CSS `box-shadow: 0 0 16px rgba(168, 85, 247, 0.10)`.
     p.add(
         egui::epaint::RectShape::filled(
-            lens.expand(4.),
-            12.,
-            C::from_rgba_unmultiplied(168, 85, 247, 20),
+            lens.expand(6.),
+            radius + 6.,
+            C::from_rgba_unmultiplied(168, 85, 247, 14),
         )
-        .with_blur_width(17.),
+        .with_blur_width(14.),
     );
-    p.rect_filled(lens, 9., C::from_rgb(20, 15, 37));
-    windows_ui::ring(p, lens, 9., 1., |pos| {
-        let center = 1. - ((pos.x - lens.center().x) / (lens.width() * 0.5)).abs();
-        let edge = ((pos.x - lens.left()).min(lens.right() - pos.x) / 8.).clamp(0., 1.);
-        C::from_rgba_unmultiplied(168, 85, 247, ((72. + 31. * center) * edge) as u8)
+
+    // Rounded pill horizontal gradient: #100c23 at left/right ends -> #29184b at center.
+    let mid = lens.center();
+    let half_w = (lens.width() * 0.5).max(1.0);
+    let edge_fill = C::from_rgb(16, 12, 35);
+    let center_fill = C::from_rgb(41, 24, 75);
+    let color_at = |x: f32| {
+        let t = (1.0 - (x - mid.x).abs() / half_w).clamp(0.0, 1.0);
+        edge_fill.lerp_to_gamma(center_fill, t.powf(1.8))
+    };
+    let fill_r = (radius - 0.4_f32).max(0.0);
+    let fill_rect = lens.shrink(0.4);
+    let mut mesh = egui::Mesh::default();
+    mesh.colored_vertex(mid, color_at(mid.x));
+    let corners = [
+        (pos2(fill_rect.right() - fill_r, fill_rect.bottom() - fill_r), 0.0_f32),
+        (pos2(fill_rect.left() + fill_r, fill_rect.bottom() - fill_r), std::f32::consts::FRAC_PI_2),
+        (pos2(fill_rect.left() + fill_r, fill_rect.top() + fill_r), std::f32::consts::PI),
+        (pos2(fill_rect.right() - fill_r, fill_rect.top() + fill_r), 3.0 * std::f32::consts::FRAC_PI_2),
+    ];
+    const STEPS: usize = 24;
+    for (c, start) in corners {
+        for s in 0..=STEPS {
+            let a = start + (s as f32 / STEPS as f32) * std::f32::consts::FRAC_PI_2;
+            let pt = c + vec2(a.cos(), a.sin()) * fill_r;
+            mesh.colored_vertex(pt, color_at(pt.x));
+        }
+    }
+    let ring_count = (mesh.vertices.len() - 1) as u32;
+    for k in 0..ring_count {
+        let next = if k + 1 < ring_count { k + 2 } else { 1 };
+        mesh.add_triangle(0, k + 1, next);
+    }
+    p.add(egui::Shape::mesh(mesh));
+
+    // Legacy lens border: exact legacy top & bottom purple colors curving across the 8px corners with AA feathering.
+    let half_h = (lens.height() * 0.5).max(1.0);
+    let corner_start = ((half_h - radius) / half_h).clamp(0.0, 0.95);
+    windows_ui::window_frame(p, lens, radius, C::TRANSPARENT, 1.0, |pos| {
+        let top_bottom =
+            (((pos.y - mid.y).abs() / half_h - corner_start) / (1.0 - corner_start)).clamp(0.0, 1.0);
+        let center_falloff = (1.0 - (pos.x - mid.x).abs() / half_w).clamp(0.0, 1.0);
+        let base = C::from_rgb(70, 37, 110).lerp_to_gamma(C::from_rgb(88, 46, 134), center_falloff);
+        C::from_rgba_unmultiplied(base.r(), base.g(), base.b(), (255.0 * top_bottom).round() as u8)
     });
 }
 
-fn paint_version_glow(p: &Painter, at: Pos2, text: &str, size: f32, strength: f32) {
-    let font = FontId::new(size, FontFamily::Name("ika-semibold".into()));
-    let galley = p.layout_no_wrap(text.to_owned(), font, C::WHITE);
-    let at = Align2::CENTER_CENTER.anchor_size(at, galley.size()).min;
-    let halo = Rect::from_center_size(at + galley.size() * 0.5, vec2(galley.size().x + 10., 14.));
-    p.add(
-        egui::epaint::RectShape::filled(
-            halo,
-            7.,
-            C::from_rgba_unmultiplied(158, 72, 248, (59. * strength) as u8),
-        )
-        .with_blur_width(24.),
+fn paint_version_glow(p: &Painter, at: Pos2, text: &str, size: f32, strength: f32, fade: f32) {
+    let mut job = egui::text::LayoutJob::default();
+    job.append(
+        text,
+        0.,
+        egui::TextFormat {
+            font_id: FontId::new(size, FontFamily::Name("ika-heavy".into())),
+            color: C::WHITE,
+            extra_letter_spacing: 0.4,
+            ..Default::default()
+        },
     );
-    for n in 0..8 {
-        let angle = n as f32 * std::f32::consts::TAU / 8.;
-        let offset = vec2(angle.cos(), angle.sin());
-        for (radius, alpha) in [(1.6, 36.), (3.3, 14.)] {
-            let color = C::from_rgba_unmultiplied(183, 103, 255, (alpha * strength) as u8);
-            p.galley_with_override_text_color(at + offset * radius, galley.clone(), color);
+    let galley = p.layout_job(job);
+    let top_left = Align2::CENTER_CENTER.anchor_size(at, galley.size()).min;
+    let bloom_strength = (strength * fade).clamp(0., 1.);
+    // Multi-ring smooth radial bloom centered behind the text so the glow fills the lens height and stays within the text width.
+    let center = top_left + galley.size() * 0.5;
+    let rx = galley.size().x * 0.56 + 6.;
+    let ry = 38.;
+    const SEGS: usize = 32;
+    let rings: [(f32, f32); 4] = [(0.24, 0.74), (0.50, 0.38), (0.78, 0.12), (1.0, 0.0)];
+    let mut glow_mesh = egui::Mesh::default();
+    glow_mesh.colored_vertex(
+        center,
+        C::from_rgba_unmultiplied(168, 85, 247, (88. * bloom_strength) as u8),
+    );
+    for (frac, weight) in rings {
+        let col = C::from_rgba_unmultiplied(168, 85, 247, (88. * weight * bloom_strength) as u8);
+        for s in 0..SEGS {
+            let a = s as f32 * std::f32::consts::TAU / SEGS as f32;
+            let pt = center + vec2(a.cos() * rx * frac, a.sin() * ry * frac);
+            glow_mesh.colored_vertex(pt, col);
         }
     }
+    for s in 0..SEGS {
+        let next = (s + 1) % SEGS;
+        glow_mesh.add_triangle(0, 1 + s as u32, 1 + next as u32);
+    }
+    for r in 0..rings.len() - 1 {
+        let base0 = 1 + (r * SEGS) as u32;
+        let base1 = 1 + ((r + 1) * SEGS) as u32;
+        for s in 0..SEGS {
+            let next = ((s + 1) % SEGS) as u32;
+            let s = s as u32;
+            glow_mesh.add_triangle(base0 + s, base1 + s, base1 + next);
+            glow_mesh.add_triangle(base0 + s, base1 + next, base0 + next);
+        }
+    }
+    p.add(egui::Shape::mesh(glow_mesh));
+
+    // Soft diffused text-shadow around digits without a sharp outline.
+    for n in 0..12 {
+        let angle = n as f32 * std::f32::consts::TAU / 12.;
+        let offset = vec2(angle.cos(), angle.sin());
+        for (radius, alpha) in [(1.6, 22.), (3.2, 13.), (5.0, 6.)] {
+            let color = C::from_rgba_unmultiplied(168, 85, 247, (alpha * bloom_strength) as u8);
+            p.galley_with_override_text_color(top_left + offset * radius, galley.clone(), color);
+        }
+    }
+    p.galley_with_override_text_color(top_left, galley, C::WHITE.gamma_multiply(fade));
 }
 
 fn gradient_rect(p: &Painter, r: Rect, colors: [C; 4]) {
@@ -4131,30 +5573,14 @@ fn compact_count(n: u64) -> String {
 }
 
 fn diff_chip(p: &Painter, at: Pos2, right: bool, width: f32, current: &str, new: Option<&str>) {
-    let changed = new.is_some_and(|new| new != current);
-    let text = if changed {
-        format!("{current}  →  {}", new.unwrap())
-    } else {
-        format!("Actual · {current}")
+    let Some(new) = new.filter(|new| *new != current) else {
+        return;
     };
+    let text = format!("{current}  →  {new}");
     let text = ellipsize(p, &text, 10.5, true, width - 16.);
     let w = text_width(p, &text, 10.5, true) + 16.;
     let r = rect(at, if right { -w } else { 0. }, -9.5, w, 19.);
-    surface(
-        p,
-        r,
-        9.,
-        if changed {
-            AMBER
-        } else {
-            C::from_rgb(25, 27, 45)
-        },
-        if changed {
-            AMBER
-        } else {
-            C::from_rgb(47, 51, 71)
-        },
-    );
+    surface(p, r, 9., AMBER, AMBER);
     label(
         p,
         r.center(),
@@ -4162,12 +5588,131 @@ fn diff_chip(p: &Painter, at: Pos2, right: bool, width: f32, current: &str, new:
         &text,
         10.5,
         true,
-        if changed {
-            C::from_rgb(28, 20, 5)
-        } else {
-            MUTED
-        },
+        C::from_rgb(28, 20, 5),
     );
+}
+
+fn paint_boost_info(
+    ui: &Ui,
+    modal: Rect,
+    boost_r: Rect,
+    info_r: Rect,
+    draft: &Draft,
+    anim: f32,
+) -> Rect {
+    let mut p_owned = ui.painter().clone();
+    p_owned.multiply_opacity(anim);
+    let p = &p_owned;
+    let w = 368_f32.min(modal.width() - 36.);
+    let inner_w = w - 28.;
+    let body_font = FontId::new(11.8, FontFamily::Proportional);
+    let bullets = [
+        "• Acelera la carga de instancias con mods sin añadir nada a tu carpeta mods.",
+        "• Guarda en caché las clases parcheadas por Forge/Mixin, escanea mods en paralelo y mantiene el hilo de carga activo.",
+        "• En Forge 1.20.1 usa Java Temurin 25 automáticamente (si el Java está en automático).",
+        "• Al cerrar Minecraft actualiza la caché en segundo plano si cambiaron mods o configs.",
+    ];
+    let galleys: Vec<_> = bullets
+        .iter()
+        .map(|b| p.layout((*b).into(), body_font.clone(), C::from_rgb(208, 216, 232), inner_w))
+        .collect();
+    let status_text = if !draft.boost_supported() {
+        format!(
+            "Loader actual: {}. IkaBoost solo funciona con Forge y NeoForge.",
+            draft.loader
+        )
+    } else if draft.boost_active() {
+        "Activo para esta instancia.".to_owned()
+    } else {
+        "Desactivado para esta instancia.".to_owned()
+    };
+    let status_color = if !draft.boost_supported() {
+        AMBER
+    } else if draft.boost_active() {
+        CYAN
+    } else {
+        MUTED
+    };
+    let status_galley = p.layout(
+        status_text,
+        FontId::new(11.5, FontFamily::Name("ika-semibold".into())),
+        status_color,
+        inner_w,
+    );
+
+    let body_h: f32 = galleys.iter().map(|g| g.size().y + 5.).sum();
+    let h = 42. + body_h + 8. + status_galley.size().y + 14.;
+    let ease = 1.0 - (1.0 - anim).powi(3);
+    let x = (info_r.center().x - w * 0.5).clamp(modal.left() + 18., modal.right() - 18. - w);
+    let y = (boost_r.top() - 10. - h).max(modal.top() + 18.) + (1.0 - ease) * 8.0;
+    let pop = Rect::from_min_size(pos2(x, y), vec2(w, h));
+
+    windows_ui::shadow(p, pop, 12., 16);
+    surface(p, pop, 12., C::from_rgb(10, 10, 30), CYAN.gamma_multiply(0.55));
+
+    // Title row
+    label(
+        p,
+        pop.min + vec2(14., 21.),
+        Align2::LEFT_CENTER,
+        "IkaBoost",
+        14.,
+        true,
+        WHITE,
+    );
+    let badge_txt = "Forge · NeoForge";
+    let badge_w = text_width(p, badge_txt, 10.5, true) + 14.;
+    let badge = Rect::from_min_size(
+        pos2(pop.right() - 14. - badge_w, pop.top() + 11.),
+        vec2(badge_w, 20.),
+    );
+    surface(
+        p,
+        badge,
+        10.,
+        C::from_rgba_unmultiplied(6, 243, 232, 24),
+        CYAN.gamma_multiply(0.45),
+    );
+    label(p, badge.center(), Align2::CENTER_CENTER, badge_txt, 10.5, true, CYAN);
+
+    // Bullet list
+    let mut cy = pop.top() + 40.;
+    for g in galleys {
+        let gh = g.size().y;
+        p.galley(pos2(pop.left() + 14., cy), g, C::from_rgb(208, 216, 232));
+        cy += gh + 5.;
+    }
+
+    // Divider + status line
+    cy += 2.;
+    p.hline(
+        (pop.left() + 14.)..=(pop.right() - 14.),
+        cy,
+        Stroke::new(1., C::from_white_alpha(22)),
+    );
+    p.galley(pos2(pop.left() + 14., cy + 7.), status_galley, status_color);
+
+    // Pointer triangle towards the "i" button
+    let tip_x = info_r.center().x.clamp(pop.left() + 18., pop.right() - 18.);
+    let base_y = pop.bottom() - 0.5;
+    p.add(egui::Shape::convex_polygon(
+        vec![
+            pos2(tip_x - 6., base_y),
+            pos2(tip_x + 6., base_y),
+            pos2(tip_x, base_y + 6.),
+        ],
+        C::from_rgb(10, 10, 30),
+        Stroke::NONE,
+    ));
+    p.line_segment(
+        [pos2(tip_x - 6., base_y), pos2(tip_x, base_y + 6.)],
+        Stroke::new(1., CYAN.gamma_multiply(0.55)),
+    );
+    p.line_segment(
+        [pos2(tip_x, base_y + 6.), pos2(tip_x + 6., base_y)],
+        Stroke::new(1., CYAN.gamma_multiply(0.55)),
+    );
+    pop
 }
 
 fn changed_outline(p: &Painter, r: Rect, radius: f32, active: bool) {
@@ -4182,10 +5727,11 @@ fn changed_outline(p: &Painter, r: Rect, radius: f32, active: bool) {
 }
 
 fn magnifier(p: &Painter, center: Pos2) {
-    let at = center - vec2(1., 1.);
-    let stroke = Stroke::new(1.1, DIM);
-    p.circle_stroke(at, 4.3, stroke);
-    p.line_segment([at + vec2(3., 3.), at + vec2(6., 6.)], stroke);
+    magnifier_tinted(p, center, DIM);
+}
+
+fn magnifier_tinted(p: &Painter, center: Pos2, color: C) {
+    crate::search_icon::draw(p, center, 13., color);
 }
 
 fn form_submit(ui: &Ui, r: Rect, text: &str, edit: bool, enabled: bool) -> Response {
@@ -4200,7 +5746,7 @@ fn form_submit(ui: &Ui, r: Rect, text: &str, edit: bool, enabled: bool) -> Respo
             },
         )
         .on_hover_cursor(if enabled {
-            egui::CursorIcon::PointingHand
+            egui::CursorIcon::Default
         } else {
             egui::CursorIcon::NotAllowed
         });
@@ -4231,7 +5777,6 @@ fn surface(p: &Painter, r: Rect, radius: f32, fill: C, line: C) {
 }
 fn interact(ui: &Ui, r: Rect, id: impl std::hash::Hash) -> Response {
     ui.interact(r, ui.id().with(id), Sense::click())
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 fn input(
     ui: &mut Ui,
@@ -4261,7 +5806,7 @@ fn input(
     )
 }
 fn close_button(ui: &Ui, r: Rect) -> bool {
-    let a = interact(ui, r, "close").on_hover_text("Cerrar ventana");
+    let a = interact(ui, r, "close");
     let p = ui.painter();
     if a.hovered() {
         p.rect_filled(r.shrink(4.), 7., C::from_rgba_unmultiplied(225, 37, 90, 82));
@@ -4351,31 +5896,221 @@ fn tag(p: &Painter, xy: Pos2, s: &str, size: f32) {
     p.rect_filled(r, 11., C::from_rgb(34, 25, 67));
     p.galley(r.min + vec2(9., 3.), galley, LAVENDER);
 }
-fn neon_pill(p: &Painter, r: Rect, tint: C, text: &str, glyph: Option<(&Art, usize)>, size: f32) {
-    let cyan = tint == CYAN;
-    let (base, bright) = if cyan {
-        (C::from_rgb(5, 31, 46), C::from_rgb(18, 211, 218))
+fn pill_galley(p: &Painter, text: &str, size: f32, tint: C) -> std::sync::Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::default();
+    job.append(
+        text,
+        0.,
+        egui::TextFormat {
+            font_id: FontId::new(size, FontFamily::Name("ika-semibold".into())),
+            color: tint,
+            extra_letter_spacing: 0.5,
+            ..Default::default()
+        },
+    );
+    p.layout_job(job)
+}
+
+fn mix_srgb(a: [u8; 3], b: [u8; 3], t: f32) -> C {
+    let t = t.clamp(0., 1.);
+    let ch = |i| (f32::from(a[i]) + (f32::from(b[i]) - f32::from(a[i])) * t).round() as u8;
+    C::from_rgb(ch(0), ch(1), ch(2))
+}
+
+fn pill_stroke_color(cyan: bool, x: f32, left: f32, elapsed: Duration) -> [u8; 3] {
+    // Matches legacy `#createInstPillGradCyan` (260px, 4.2s) and `#sharePillGradPurple` (240px, 4.2s).
+    const CYAN_STOPS: &[(f32, [u8; 3])] = &[
+        (0.00, [7, 101, 115]),
+        (0.18, [0, 168, 181]),
+        (0.36, [0, 240, 230]),
+        (0.50, [126, 252, 246]),
+        (0.64, [0, 229, 223]),
+        (0.82, [8, 145, 178]),
+        (1.00, [7, 101, 115]),
+    ];
+    const PURPLE_STOPS: &[(f32, [u8; 3])] = &[
+        (0.00, [53, 40, 130]),
+        (0.18, [91, 33, 182]),
+        (0.35, [168, 85, 247]),
+        (0.48, [216, 180, 254]),
+        (0.60, [147, 51, 234]),
+        (0.78, [67, 56, 202]),
+        (1.00, [53, 40, 130]),
+    ];
+    let (period, stops) = if cyan { (260.0_f32, CYAN_STOPS) } else { (240.0_f32, PURPLE_STOPS) };
+    let shift = (elapsed.as_secs_f64().rem_euclid(4.2) / 4.2) as f32 * period;
+    let u = (x - left + shift).rem_euclid(period) / period;
+    for pair in stops.windows(2) {
+        let (p0, c0) = pair[0];
+        let (p1, c1) = pair[1];
+        if u <= p1 {
+            let t = ((u - p0) / (p1 - p0).max(1e-5)).clamp(0., 1.);
+            return [
+                (f32::from(c0[0]) + (f32::from(c1[0]) - f32::from(c0[0])) * t).round() as u8,
+                (f32::from(c0[1]) + (f32::from(c1[1]) - f32::from(c0[1])) * t).round() as u8,
+                (f32::from(c0[2]) + (f32::from(c1[2]) - f32::from(c0[2])) * t).round() as u8,
+            ];
+        }
+    }
+    stops[0].1
+}
+
+fn paint_pill_inset_glow(
+    p: &Painter,
+    r: Rect,
+    radius: f32,
+    cyan: bool,
+    elapsed: Duration,
+) {
+    // Matches CSS `box-shadow: inset 0 0 16px ...` + inner `filter="url(#hairlineNeonGlow)"` bloom,
+    // staying strictly inside `d < radius` so rounded corners never invert or crease.
+    let radius = radius.min(0.5 * r.width().min(r.height()));
+    let max_d = (radius - 0.35).max(0.5);
+    let corner_box = r.shrink(radius);
+    let scale = p.ctx().layer_transform_to_global(p.layer_id()).map_or(1., |t| t.scaling);
+    let px = p.ctx().pixels_per_point() * scale;
+    let steps = (radius * px * 0.65).ceil().clamp(10., 40.) as u32;
+    let depths: [f32; 5] = [0.6, 1.5, 2.8, 4.8, max_d];
+    let (inset_rgb, inset_alpha, bloom_mult) = if cyan {
+        ([0u8, 240, 230], 0.08_f32, 0.16_f32)
     } else {
-        (C::from_rgb(23, 17, 56), C::from_rgb(170, 101, 248))
+        ([139u8, 92, 246], 0.07_f32, 0.13_f32)
     };
-    surface(p, r, 8., base, bright.gamma_multiply(0.58));
-    windows_ui::ring(p, r.shrink(1.), 7., 1.2, |xy| {
-        let u =
-            ((xy.x - r.left()) / r.width() + if xy.y < r.center().y { 0.31 } else { 0. }).fract();
-        bright.gamma_multiply(0.28 + 0.72 * (1. - (u * 2. - 1.).abs()))
+    let corners = [
+        (corner_box.right_top(), -90.0_f32),
+        (corner_box.right_bottom(), 0.),
+        (corner_box.left_bottom(), 90.),
+        (corner_box.left_top(), 180.),
+    ];
+    let mut mesh = egui::Mesh::default();
+    let mut push_column = |center: Pos2, unit: egui::Vec2| {
+        let rim = center + unit * radius;
+        let stroke = pill_stroke_color(cyan, rim.x, r.left(), elapsed);
+        for (idx, &d) in depths.iter().enumerate() {
+            let pos = center + unit * (radius - d);
+            // Smooth exponential hairline bloom + subtle `inset` wash reaching 0 at inner ring.
+            let fade = (1. - (d - depths[0]) / (max_d - depths[0]).max(0.5)).clamp(0., 1.);
+            let bloom_w = bloom_mult * (-(d - depths[0]) * 1.1).exp() * fade;
+            let wash_w = inset_alpha * fade * fade;
+            let a = (bloom_w + wash_w).clamp(0., 0.32);
+            let denom = (bloom_w + wash_w).max(1e-5);
+            let mix_t = wash_w / denom;
+            let rgb = [
+                (f32::from(stroke[0]) * (1. - mix_t) + f32::from(inset_rgb[0]) * mix_t).round() as u8,
+                (f32::from(stroke[1]) * (1. - mix_t) + f32::from(inset_rgb[1]) * mix_t).round() as u8,
+                (f32::from(stroke[2]) * (1. - mix_t) + f32::from(inset_rgb[2]) * mix_t).round() as u8,
+            ];
+            let alpha = if idx + 1 == depths.len() { 0 } else { (a * 255.).round() as u8 };
+            mesh.colored_vertex(pos, C::from_rgba_unmultiplied(rgb[0], rgb[1], rgb[2], alpha));
+        }
+    };
+    for (i, &(center, angle)) in corners.iter().enumerate() {
+        for step in 0..=steps {
+            let unit = egui::Vec2::angled((angle + 90. * step as f32 / steps as f32).to_radians());
+            push_column(center, unit);
+        }
+        let (next, next_angle) = corners[(i + 1) % corners.len()];
+        let spacing = (r.width() / 24.).clamp(2., 12.);
+        let line = ((next - center).length() / spacing).ceil().max(1.) as u32;
+        let unit = egui::Vec2::angled(next_angle.to_radians());
+        for step in 1..line {
+            let mid = center.lerp(next, step as f32 / line as f32);
+            push_column(mid, unit);
+        }
+    }
+    let cols = mesh.vertices.len() as u32 / 5;
+    for i in 0..cols {
+        let a = i * 5;
+        let b = ((i + 1) % cols) * 5;
+        for band in 0..4 {
+            mesh.add_triangle(a + band, b + band, a + band + 1);
+            mesh.add_triangle(a + band + 1, b + band, b + band + 1);
+        }
+    }
+    p.add(egui::Shape::mesh(mesh));
+}
+
+fn neon_pill(
+    p: &Painter,
+    r: Rect,
+    tint: C,
+    text: &str,
+    glyph: Option<(&Art, usize)>,
+    size: f32,
+    elapsed: Duration,
+) {
+    let galley = pill_galley(p, text, size, tint);
+    let glow = (tint == CYAN).then(|| pill_galley(p, text, size, C::from_rgba_unmultiplied(6, 243, 232, 6)));
+    neon_pill_galley(p, r, tint, &galley, glow.as_ref(), glyph, elapsed);
+}
+
+fn neon_pill_galley(
+    p: &Painter,
+    r: Rect,
+    tint: C,
+    galley: &std::sync::Arc<egui::Galley>,
+    glow_galley: Option<&std::sync::Arc<egui::Galley>>,
+    glyph: Option<(&Art, usize)>,
+    elapsed: Duration,
+) {
+    if !r.is_positive() {
+        return;
+    }
+    let cyan = tint == CYAN;
+    let radius = if glyph.is_some() { 7. } else { 8. };
+    // Legacy pill linear gradient composited over modal `#040416`.
+    // For cyan accent pills, composite an accent-hue tint over `#040416` so themes
+    // remap the interior fill to the active accent rather than falling back to surface.
+    let inner_r = (radius - 0.4_f32).max(0.0);
+    let perimeter = windows_ui::circular_rounded(p, r.shrink(0.4), inner_r, inner_r, inner_r, inner_r);
+    let mut fill_mesh = egui::Mesh::default();
+    let w = r.width().max(1.);
+    if cyan {
+        p.rect_filled(r.shrink(0.4), inner_r, C::from_rgb(4, 4, 22));
+        let tint_at = |t: f32| {
+            let g = (220.0 - 45.0 * t).round() as u8;
+            let a = (42.0 - 18.0 * t).round() as u8;
+            C::from_rgba_unmultiplied(0, g, 205, a)
+        };
+        fill_mesh.colored_vertex(r.center(), tint_at(0.5));
+        for &pos in &perimeter {
+            fill_mesh.colored_vertex(pos, tint_at(((pos.x - r.left()) / w).clamp(0.0, 1.0)));
+        }
+    } else {
+        let (fill_l, fill_r) = ([26, 13, 61], [15, 12, 45]);
+        fill_mesh.colored_vertex(r.center(), mix_srgb(fill_l, fill_r, 0.5));
+        for &pos in &perimeter {
+            let t = (pos.x - r.left()) / w;
+            fill_mesh.colored_vertex(pos, mix_srgb(fill_l, fill_r, t));
+        }
+    }
+    let count = perimeter.len() as u32;
+    for i in 0..count {
+        fill_mesh.add_triangle(0, 1 + i, 1 + (i + 1) % count);
+    }
+    p.add(egui::Shape::mesh(fill_mesh));
+    paint_pill_inset_glow(p, r, radius, cyan, elapsed);
+    // Crisp 1px animated SVG gradient hairline (`createInstPillGradCyan` / `sharePillGradPurple`).
+    let core_w = if cyan { 1.0 } else { 0.95 };
+    windows_ui::window_frame(p, r, radius, C::TRANSPARENT, core_w, |xy| {
+        let [cr, cg, cb] = pill_stroke_color(cyan, xy.x, r.left(), elapsed);
+        C::from_rgb(cr, cg, cb)
     });
     if let Some((art, i)) = glyph {
-        art.symbol(p, i, r.left_center() + vec2(17., 0.), 16., tint);
+        art.symbol(p, i, r.left_center() + vec2(17., 0.), 15., tint);
     }
-    label(
-        p,
-        r.center() + vec2(if glyph.is_some() { 8. } else { 0. }, 0.),
-        Align2::CENTER_CENTER,
-        text,
-        size,
-        true,
-        tint,
-    );
+    let center = r.center() + vec2(if glyph.is_some() { 8. } else { 0. }, 0.);
+    let text_pos = center - galley.size() * 0.5;
+    if let Some(glow) = glow_galley {
+        // Soft `text-shadow: 0 0 10px rgba(6, 243, 232, 0.28)` halo using translucent galley color.
+        let glow_color = C::from_rgba_unmultiplied(6, 243, 232, 6);
+        for i in 0..8 {
+            let angle = (i as f32) * std::f32::consts::TAU / 8.0;
+            let off = egui::Vec2::angled(angle) * 2.0;
+            p.galley(text_pos + off, glow.clone(), glow_color);
+        }
+    }
+    p.galley(text_pos, galley.clone(), tint);
 }
 fn image_fill(p: &Painter, tex: &TextureHandle, r: Rect, radius: f32) {
     image_crop(p, tex, r, [radius; 4], 1.);
@@ -4444,6 +6179,7 @@ fn gallery_image(
     tex: &TextureHandle,
     stage: Rect,
     shift: f32,
+    pan: [f32; 2],
     zoom: f32,
     opacity: f32,
 ) {
@@ -4458,7 +6194,12 @@ fn gallery_image(
         .translate(vec2(stage.width() * shift, 0.))
         .intersect(stage);
     let sample = stage.translate(vec2(stage.width() * shift, 0.));
-    let uv = Rect::from_center_size(pos2(0.5, 0.5), span);
+    let max_px = (0.5 - span.x * 0.5).max(0.);
+    let max_py = (0.5 - span.y * 0.5).max(0.);
+    let uv = Rect::from_center_size(
+        pos2(0.5 + pan[0].clamp(-max_px, max_px), 0.5 + pan[1].clamp(-max_py, max_py)),
+        span,
+    );
     windows_ui::photo(
         p,
         tex.id(),
@@ -4474,8 +6215,8 @@ fn gallery_image(
         C::WHITE.gamma_multiply(opacity),
     );
 }
-fn icon_button(ui: &Ui, r: Rect, id: &str, info: &str, art: &Art, atlas: usize) -> Response {
-    let click = interact(ui, r, id).on_hover_text(info);
+fn icon_button(ui: &Ui, r: Rect, id: &str, _info: &str, art: &Art, atlas: usize) -> Response {
+    let click = interact(ui, r, id);
     if click.hovered() {
         surface(ui.painter(), r, 7., FIELD, LINE);
     }
@@ -4543,9 +6284,7 @@ fn paint_slider(
         13.5,
     );
     let r = rect(at, 7., if compact { 19. } else { 22. }, w - 14., 17.);
-    let h = ui
-        .interact(r, ui.id().with(id), Sense::click_and_drag())
-        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    let h = ui.interact(r, ui.id().with(id), Sense::click_and_drag());
     if !busy
         && (h.clicked() || h.dragged())
         && let Some(pointer) = h.interact_pointer_pos()

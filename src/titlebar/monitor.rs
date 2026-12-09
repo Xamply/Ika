@@ -48,7 +48,7 @@ impl Picker {
     }
 
     fn layout(&self, window: &Window) -> [f32; 4] {
-        let dpi = window.scale_factor() as f32;
+        let dpi = crate::ui_scale(window);
         let viewport = window.inner_size();
         let (w, h) = (viewport.width as f32 / dpi, viewport.height as f32 / dpi);
         let size = [
@@ -80,7 +80,7 @@ impl Picker {
         }
         let [left, top, w, h] = self.layout(window);
         let [sx, sy, ..] = self.tube.frame(now).layers.panel;
-        let dpi = window.scale_factor() as f32;
+        let dpi = crate::ui_scale(window);
         let x = (pos.x as f32 / dpi - left - w * 0.5) / sx + w * 0.5;
         let y = (pos.y as f32 / dpi - top - h * 0.5) / sy + h * 0.5;
         if !(0.0..w).contains(&x) || !(0.0..h).contains(&y) {
@@ -183,7 +183,7 @@ impl Picker {
         let focus = self.keyboard_focus.then_some(self.focus);
         let first = ((scroll + PAD - FIRST_ROW) / ROW_STEP).floor().max(0.0) as usize;
         let mut frame = self.tube.frame(now);
-        frame.layers.panel[3] = if self.tube.closing() {
+        frame.layers.dot[3] = if self.tube.closing() {
             frame.content[0]
         } else {
             1.0

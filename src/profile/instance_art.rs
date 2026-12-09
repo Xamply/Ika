@@ -64,6 +64,29 @@ fn block_xy(i: usize) -> (u32, u32) {
     )
 }
 
+/// Resolves a WebView2/Comparer-RAM `builtin:` asset path (e.g.
+/// `./instance_covers/thumbs/shader_bsl_shaders_42.jpg` or
+/// `/minecraft_block_textures/grass_block_side.png`) into an RGBA image from
+/// the embedded cover zip or block atlas.
+pub(crate) fn builtin_rgba(path: &str) -> Option<image::RgbaImage> {
+    let clean = path.trim().trim_start_matches("builtin:").replace('\\', "/");
+    let file = clean.rsplit('/').next()?;
+    let stem = file.rsplit_once('.').map_or(file, |(s, _)| s);
+    if stem.is_empty() {
+        return None;
+    }
+    if let Some(index) = Kind::Cover.index(stem) {
+        let bytes = cover_bytes(index)?;
+        return image::load_from_memory(&bytes).ok().map(|i| i.into_rgba8());
+    }
+    if let Some(index) = Kind::Icon.index(stem) {
+        let atlas = image::load_from_memory(BLOCK_ATLAS).ok()?;
+        let (x, y) = block_xy(index);
+        return Some(atlas.crop_imm(x, y, BLOCK_PX, BLOCK_PX).into_rgba8());
+    }
+    None
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum Result {
     Close,
@@ -112,6 +135,7 @@ impl Picker {
         view: Rect,
         r: Rect,
         phase: f32,
+        elapsed: Duration,
         reduce_motion: bool,
     ) -> Option<Result> {
         let cover = self.kind == Kind::Cover;
@@ -126,17 +150,17 @@ impl Picker {
         windows_ui::shadow(&p, r, 20., 24);
         windows_ui::dialog_frame(&p, r, 20., BG, 1.8, phase);
         let pad = if cover { 24. } else { 20. };
-        neon_pill(
+        let title = if cover { "ELEGIR PORTADA" } else { "ELEGIR ICONO" };
+        let title_galley = pill_galley(&p, title, 16., CYAN);
+        let title_glow = pill_galley(&p, title, 16., C::from_rgba_unmultiplied(6, 243, 232, 6));
+        neon_pill_galley(
             &p,
-            rect(r.min, pad, 18., if cover { 167. } else { 145. }, 34.),
+            rect(r.min, pad, 18., (title_galley.size().x + 26.).round(), 34.),
             CYAN,
-            if cover {
-                "ELEGIR PORTADA"
-            } else {
-                "ELEGIR ICONO"
-            },
+            &title_galley,
+            Some(&title_glow),
             None,
-            16.,
+            elapsed,
         );
         if outside || close_button(ui, rect(r.right_top(), -pad - 34., 18., 34., 34.)) {
             return Some(Result::Close);
@@ -249,7 +273,7 @@ impl Picker {
                 4. + (cell + gap) * count.div_ceil(cols) as f32 + 6.,
             ));
             let visible = viewport.translate(ui.min_rect().min.to_vec2());
-            for (i, name) in BLOCK_NAMES.lines().enumerate() {
+            for (i, _name) in BLOCK_NAMES.lines().enumerate() {
                 let tile = rect(
                     origin,
                     (i % cols) as f32 * (cell + gap),
@@ -263,7 +287,7 @@ impl Picker {
                 if !visible.intersects(tile) {
                     continue;
                 }
-                let a = interact(ui, tile, ("block", i)).on_hover_text(name.replace('_', " "));
+                let a = interact(ui, tile, ("block", i));
                 let p = ui.painter();
                 let active = selected == Some(i);
                 surface(
@@ -383,7 +407,7 @@ impl Picker {
                 if !visible.intersects(tile) {
                     continue;
                 }
-                let a = interact(ui, tile, ("cover", i)).on_hover_text(format!("Fondo {}", i + 1));
+                let a = interact(ui, tile, ("cover", i));
                 let p = ui.painter();
                 surface(p, tile, 12., CARD, C::from_white_alpha(20));
                 if !self.covers.contains_key(&(i, selected))
@@ -663,4 +687,20 @@ fn cover_layout(count: usize, active: usize) -> Vec<CoverSlot> {
         }
     }
     cards
+}
+
+#[cfg(test)]
+mod tests {
+    use super::builtin_rgba;
+
+    #[test]
+    fn builtin_rgba_resolves_covers_and_blocks() {
+        let cov = builtin_rgba("builtin:./instance_covers/thumbs/shader_bsl_shaders_42.jpg")
+            .expect("builtin cover preset should decode");
+        assert!(cov.width() > 32 && cov.height() > 32);
+
+        let ico = builtin_rgba("builtin:/minecraft_block_textures/grass_block_side.png")
+            .expect("builtin block icon should decode");
+        assert_eq!(ico.dimensions(), (32, 32));
+    }
 }

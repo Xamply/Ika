@@ -9,6 +9,7 @@ mod skin_server;
 
 pub use catalog::LauncherInstance as Instance;
 pub use engine::{ika_root, instances_root};
+pub(crate) use engine::game_dir;
 
 #[derive(Clone)]
 pub struct Skin {

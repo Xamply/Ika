@@ -61,11 +61,11 @@ const CLOUDS: [Cloud;4] = [
 ];
 
 #[derive(Clone, Copy)]
-pub(in crate::profile::console) enum Button { Mouse, RightMouse, Space, Up, W, Down, S }
+pub(in crate::profile::console) enum Button { Mouse, Space, Up, W, Down, S }
 impl Button {
     fn mask(self) -> u8 { 1 << self as u8 }
     fn jump(self) -> bool { matches!(self, Self::Mouse | Self::Space | Self::Up | Self::W) }
-    fn duck(self) -> bool { matches!(self, Self::RightMouse | Self::Down | Self::S) }
+    fn duck(self) -> bool { matches!(self, Self::Down | Self::S) }
 }
 
 pub(super) struct Dino {
@@ -152,7 +152,7 @@ impl Dino {
     }
 
     fn ducking_held(&self) -> bool {
-        self.buttons & (Button::RightMouse.mask() | Button::Down.mask() | Button::S.mask()) != 0
+        self.buttons & (Button::Down.mask() | Button::S.mask()) != 0
     }
 
     fn jump(&mut self, volume: u8) {
@@ -185,8 +185,7 @@ impl Dino {
                 } else if button.duck() {
                     self.ducking = true;
                     if !self.grounded {
-                        let fast_fall = if matches!(button, Button::RightMouse) { 5.0 } else { 5.5 };
-                        self.vy = self.vy.max(fast_fall);
+                        self.vy = self.vy.max(5.5);
                     }
                 }
             }
@@ -314,7 +313,6 @@ impl Dino {
             image(Sprite::Horizon,tile,ground-4.,600.,12.);
             tile += 600.;
         }
-        p.rect_filled(rect(0.,ground+7.,width,1.),0.,C::from_rgba_unmultiplied(168,85,247,102));
         for ob in &self.obstacles {
             let (w,h) = ob.size();
             image(ob.sprite, ob.x.round(), (ground-ob.above_ground).round(), w,h);

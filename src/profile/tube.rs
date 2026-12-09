@@ -1,50 +1,38 @@
 use crate::crt::Layers;
 use bytemuck::{Pod, Zeroable};
 
-pub(super) fn transform(panel: &mut [egui::ClippedPrimitive], center: egui::Pos2, state: [f32; 4]) {
-    let scale = egui::vec2(state[0], state[1]);
-    let transform = |p: egui::Pos2| center + (p - center) * scale;
-    for job in panel {
-        job.clip_rect =
-            egui::Rect::from_min_max(transform(job.clip_rect.min), transform(job.clip_rect.max));
-        if let egui::epaint::Primitive::Mesh(mesh) = &mut job.primitive {
-            for vertex in &mut mesh.vertices {
-                vertex.pos = transform(vertex.pos);
-                if state[2] < 1.0 {
-                    vertex.color = vertex.color.gamma_multiply(state[2]);
-                }
-            }
-        }
-    }
-}
-
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 pub(super) struct Paint {
     area: [f32; 4],
-    screen: [f32; 4],
-    layers: Layers,
+    screen: [f32; 4], // dpi, tex_w, tex_h, has_panel
+    pub layers: Layers,
 }
 
 impl Paint {
     pub fn new(area: egui::Rect, dpi: f32, layers: Layers) -> Self {
         Self {
             area: [area.left(), area.top(), area.width(), area.height()],
-            screen: [dpi, 0., 0., 0.],
+            screen: [dpi, 1., 1., 0.],
             layers,
         }
     }
-    pub fn has_light(self) -> bool {
-        let l = self.layers;
-        l.flash[2] > 0.0 || l.flash[3] > 0.0 || l.beam[2] > 0.0 || l.dot[2] > 0.0
-    }
+}
+
+pub(super) struct Target {
+    pub size: [u32; 2],
+    pub texture: wgpu::Texture,
+    bindings: wgpu::BindGroup,
 }
 
 pub(super) struct Painter {
     format: wgpu::TextureFormat,
     pipeline: wgpu::RenderPipeline,
     uniform: wgpu::Buffer,
-    bindings: wgpu::BindGroup,
+    uniform_ring: crate::gpu::StagingRing,
+    atlas: wgpu::TextureView,
+    sampler: wgpu::Sampler,
+    empty_bindings: wgpu::BindGroup,
 }
 
 impl Painter {
@@ -91,7 +79,47 @@ impl Painter {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let bindings = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        let empty = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("Tube empty panel"),
+            size: wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        let empty_view = empty.create_view(&Default::default());
+        let empty_bindings = Self::make_bind_group(device, &pipeline, &uniform, sampler, &empty_view, atlas);
+        let uniform_ring = crate::gpu::StagingRing::new(
+            device,
+            std::mem::size_of::<Paint>() as u64,
+            "Preferences CRT staging",
+        );
+        Self {
+            format,
+            pipeline,
+            uniform,
+            uniform_ring,
+            atlas: atlas.clone(),
+            sampler: sampler.clone(),
+            empty_bindings,
+        }
+    }
+
+    fn make_bind_group(
+        device: &wgpu::Device,
+        pipeline: &wgpu::RenderPipeline,
+        uniform: &wgpu::Buffer,
+        sampler: &wgpu::Sampler,
+        panel: &wgpu::TextureView,
+        atlas: &wgpu::TextureView,
+    ) -> wgpu::BindGroup {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Preferences CRT resources"),
             layout: &pipeline.get_bind_group_layout(0),
             entries: &[
@@ -104,43 +132,84 @@ impl Painter {
                     resource: wgpu::BindingResource::Sampler(sampler),
                 },
                 wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(panel),
+                },
+                wgpu::BindGroupEntry {
                     binding: 8,
                     resource: wgpu::BindingResource::TextureView(atlas),
                 },
             ],
+        })
+    }
+
+    pub fn make_target(&self, device: &wgpu::Device, size: [u32; 2]) -> Target {
+        let w = size[0].max(1);
+        let h = size[1].max(1);
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("Window animation panel"),
+            size: wgpu::Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: self.format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
         });
-        Self {
-            format,
-            pipeline,
-            uniform,
+        let view = texture.create_view(&Default::default());
+        let bindings = Self::make_bind_group(
+            device,
+            &self.pipeline,
+            &self.uniform,
+            &self.sampler,
+            &view,
+            &self.atlas,
+        );
+        Target {
+            size: [w, h],
+            texture,
             bindings,
         }
     }
 
     pub fn encode(
-        &self,
+        &mut self,
+        device: &wgpu::Device,
         encoder: &mut wgpu::CommandEncoder,
         queue: &wgpu::Queue,
         target: &wgpu::Texture,
-        paint: Paint,
+        panel: Option<&Target>,
+        mut paint: Paint,
     ) {
         let [x, y, w, h] = paint.area;
         let dpi = paint.screen[0];
-        // Match the same glow margin used by the Wallpapers compositor.
-        let left = ((x - 110.) * dpi).floor() as u32;
-        let top = ((y - 110.) * dpi).floor() as u32;
-        let right = (((x + w + 110.) * dpi).ceil() as u32).min(target.width());
-        let bottom = (((y + h + 110.) * dpi).ceil() as u32).min(target.height());
+        if let Some(panel) = panel {
+            paint.screen[1] = panel.size[0] as f32;
+            paint.screen[2] = panel.size[1] as f32;
+            paint.screen[3] = 1.0;
+        } else {
+            paint.screen[3] = 0.0;
+        }
+        // Generous margin to cover 60deg rotation, warp overshoot, 3D perspective tilt, and CRT glow.
+        let margin = (w.max(h) * 0.45).max(150.0);
+        let left = ((x - margin) * dpi).floor().max(0.0) as u32;
+        let top = ((y - margin) * dpi).floor().max(0.0) as u32;
+        let right = (((x + w + margin) * dpi).ceil().max(0.0) as u32).min(target.width());
+        let bottom = (((y + h + margin) * dpi).ceil().max(0.0) as u32).min(target.height());
         if left >= right || top >= bottom {
             return;
         }
-        queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&paint));
+        self.uniform_ring.stage(device, queue, encoder, &self.uniform, bytemuck::bytes_of(&paint));
         let view = target.create_view(&wgpu::TextureViewDescriptor {
             format: Some(self.format),
             ..Default::default()
         });
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("Preferences CRT light"),
+            label: Some("Preferences window animation"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: &view,
                 depth_slice: None,
@@ -153,8 +222,16 @@ impl Painter {
             ..Default::default()
         });
         pass.set_pipeline(&self.pipeline);
-        pass.set_bind_group(0, &self.bindings, &[]);
+        pass.set_bind_group(
+            0,
+            panel.map_or(&self.empty_bindings, |t| &t.bindings),
+            &[],
+        );
         pass.set_scissor_rect(left, top, right - left, bottom - top);
         pass.draw(0..3, 0..1);
+    }
+
+    pub fn remap_submitted(&mut self) {
+        self.uniform_ring.remap_submitted();
     }
 }

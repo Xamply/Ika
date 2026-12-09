@@ -50,6 +50,7 @@ pub struct Preview {
     crossfade: bool,
     pipeline: wgpu::RenderPipeline,
     crop: wgpu::Buffer,
+    crop_ring: crate::gpu::StagingRing,
     main: wgpu::BindGroup,
     remote: Option<(wgpu::BindGroup, SharedFrames, [u32; 2])>,
     last: Option<Sample>,
@@ -58,11 +59,6 @@ pub struct Preview {
 impl Preview {
     pub fn new(device: &wgpu::Device, sampler: &wgpu::Sampler, source: &wgpu::TextureView) -> Self {
         Self::with_size(device, sampler, source, SIZE, None)
-    }
-
-    pub fn catalog(&self, device: &wgpu::Device, sampler: &wgpu::Sampler, source: &wgpu::TextureView) -> Self {
-        let size = wgpu::Extent3d { width: 464, height: 320, depth_or_array_layers: 1 };
-        Self::with_size(device, sampler, source, size, Some(&self.pipeline))
     }
 
     fn with_size(device: &wgpu::Device, sampler: &wgpu::Sampler, source: &wgpu::TextureView, size: wgpu::Extent3d, pipeline: Option<&wgpu::RenderPipeline>) -> Self {
@@ -131,6 +127,7 @@ impl Preview {
             presented_remote: false,
             pipeline,
             crop,
+            crop_ring: crate::gpu::StagingRing::new(device, 32, "Dock crop staging"),
             main,
             remote: None,
             last: None,
@@ -309,7 +306,8 @@ impl Preview {
     }
 
     pub fn encode(
-        &self,
+        &mut self,
+        device: &wgpu::Device,
         encoder: &mut wgpu::CommandEncoder,
         queue: &wgpu::Queue,
         frame: Frame,
@@ -351,7 +349,7 @@ impl Preview {
             0.0,
             0.0,
         ];
-        queue.write_buffer(&self.crop, 0, bytemuck::cast_slice(&params));
+        self.crop_ring.stage(device, queue, encoder, &self.crop, bytemuck::cast_slice(&params));
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("Save Wallpapers thumbnail"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -370,7 +368,12 @@ impl Preview {
         pass.draw(0..3, 0..1);
     }
 
+    pub fn remap_submitted(&mut self) {
+        self.crop_ring.remap_submitted();
+    }
+
     pub fn presented(&mut self, frame: Frame) {
+        self.crop_ring.remap_submitted();
         let now = Instant::now();
         self.first_main.get_or_insert(now);
         self.fade_elapsed = frame.fade_elapsed.filter(|&elapsed| elapsed < FADE);

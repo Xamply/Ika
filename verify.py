@@ -192,7 +192,7 @@ def main():
     names = ["before.png", "after.png", "animated.png"]
     if any((out / name).exists() for name in names):
         raise RuntimeError("Use a new output directory so old captures cannot pass the check")
-    exe = HERE / "target" / "release" / "ika-wgpu-wallpaper-bridge.exe"
+    exe = HERE / "target" / "release" / "ika-launcher.exe"
     with (out / "window.log").open("w", encoding="utf-8") as log:
         command = [exe, "--proof-dir", out]
         if args.package:

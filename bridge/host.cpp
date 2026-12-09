@@ -14,7 +14,8 @@ struct Handle {
 };
 
 int wmain(int argc, wchar_t** argv) {
-    if (argc != 4 && (argc != 5 || wcscmp(argv[4], L"--scene-720p") != 0)) return 2;
+    const bool capture = argc == 5 && wcscmp(argv[4], L"--catalog-loop") == 0;
+    if (argc != 4 && !capture && (argc != 5 || wcscmp(argv[4], L"--scene-720p") != 0)) return 2;
     Handle parent;
     wchar_t parent_arg[32]{};
     const DWORD parent_len = GetEnvironmentVariableW(L"IKA_WE_BRIDGE_PARENT", parent_arg, ARRAYSIZE(parent_arg));
@@ -44,7 +45,8 @@ int wmain(int argc, wchar_t** argv) {
     if (argc == 5) {
         const int long_side = (std::max)(width, height);
         const int short_side = (std::min)(width, height);
-        const double scale = (std::min)({1.0, 1280.0 / long_side, 720.0 / short_side});
+        const double scale = (std::min)({1.0, (capture ? 768.0 : 1280.0) / long_side,
+                                        (capture ? 432.0 : 720.0) / short_side});
         width = (std::max)(1, static_cast<int>(width * scale + 0.5));
         height = (std::max)(1, static_cast<int>(height * scale + 0.5));
     }
@@ -66,8 +68,9 @@ int wmain(int argc, wchar_t** argv) {
     STARTUPINFOW startup{};
     startup.cb = sizeof(startup);
     PROCESS_INFORMATION child{};
+    const DWORD flags = CREATE_SUSPENDED | CREATE_NO_WINDOW | (capture ? BELOW_NORMAL_PRIORITY_CLASS : 0);
     if (!DetourCreateProcessWithDllExW(engine, command.data(), nullptr, nullptr, FALSE,
-        CREATE_SUSPENDED | CREATE_NO_WINDOW, nullptr, argv[3], &startup, &child, dll, nullptr)) {
+        flags, nullptr, argv[3], &startup, &child, dll, nullptr)) {
         fprintf(stderr, "Isolated engine could not start: %lu\n", GetLastError());
         return 6;
     }
@@ -81,6 +84,7 @@ int wmain(int argc, wchar_t** argv) {
     audio.start(child.dwProcessId);
     ResumeThread(child.hThread);
     CloseHandle(child.hThread);
+    SetProcessWorkingSetSize(GetCurrentProcess(), (SIZE_T)-1, (SIZE_T)-1);
     HANDLE wait[]{child.hProcess, nullptr, nullptr};
     DWORD count = 1;
     const DWORD parent_index = parent.value ? count : MAXDWORD;

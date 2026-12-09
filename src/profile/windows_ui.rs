@@ -2,16 +2,31 @@
 use super::*;
 #[path = "skin_menu.rs"]
 mod skin_menu;
+#[path = "capes_ui.rs"]
+mod capes_ui;
+#[path = "skin_editor_ui.rs"]
+mod skin_editor_ui;
+#[path = "groups_ui.rs"]
+mod groups_ui;
 use egui::{
     Align, Align2, FontFamily, FontId, Mesh, Painter, Response, Sense, Stroke, StrokeKind, Ui,
     UiBuilder,
 };
-pub(super) use skin_menu::SkinMenuActions;
+pub(super) use capes_ui::{CapesActions, CapesState};
+pub(super) use groups_ui::{GroupsActions, GroupsState, GroupsTab, GroupsView};
+pub(super) use skin_editor_ui::{SkinEditorActions, SkinEditorState};
+pub(super) use skin_menu::{SkinMenuActions, mode_pill_span};
 use std::sync::Arc;
 
-const INK: Color32 = Color32::from_rgb(235, 240, 253);
-const MUTED: Color32 = Color32::from_rgb(159, 175, 196);
-const PLACEHOLDER: Color32 = Color32::from_rgb(107, 124, 151);
+use crate::i18n::{Lang, t};
+use super::{
+    appearance_ui::{AppearanceSec, cyber_checkbox},
+    ui_settings::CloseAction,
+};
+
+pub(super) const INK: Color32 = Color32::from_rgb(235, 240, 253);
+pub(super) const MUTED: Color32 = Color32::from_rgb(159, 175, 196);
+pub(super) const PLACEHOLDER: Color32 = Color32::from_rgb(107, 124, 151);
 const SURFACE: Color32 = Color32::from_rgb(4, 4, 22);
 const ROW: Color32 = Color32::from_rgb(15, 15, 33);
 const CYAN: Color32 = Color32::from_rgb(0, 239, 226);
@@ -21,14 +36,20 @@ const FIELD_EDGE: Color32 = Color32::from_rgb(72, 42, 116);
 
 #[derive(Default)]
 pub(super) struct Dialog {
-    page: Option<usize>,
+    pub(super) page: Option<usize>,
+    pub(super) appearance_sec: Option<AppearanceSec>,
+    pub(super) theme_glide: Option<(Instant, f32)>,
+    pub(super) account_dropdown: bool,
+    pub(super) laika_started: Option<Instant>,
+    pub(super) laika_skipped: bool,
+    pub(super) confirm_reset: bool,
     search: String,
     focus_friend: bool,
-    account_add: bool,
-    focus_new_account: bool,
+    pub(super) account_add: bool,
+    pub(super) focus_new_account: bool,
     pub(super) confirm_skin_delete: bool,
     avatar_menu: bool,
-    result_focus: Option<&'static str>,
+    pub(super) result_focus: Option<&'static str>,
     result_position: usize,
     pub(super) surface: Option<Rect>,
     generation: u64,
@@ -39,6 +60,7 @@ pub(super) struct Dialog {
 pub(super) struct Actions {
     pub close: bool,
     pub cover: bool,
+    pub cover_clear: bool,
     pub crop: bool,
     pub crop_done: bool,
     pub crop_cancel: bool,
@@ -49,52 +71,133 @@ pub(super) struct Actions {
     pub sign_out: bool,
     pub browse_instances: bool,
     pub save_geometry: bool,
+    pub preview_window_anim: bool,
     pub select_account: Option<String>,
+    pub delete_account: Option<String>,
     pub friend: Option<(&'static str, String)>,
     pub app: Option<AppAction>,
 }
 
 #[derive(Clone, Copy)]
 pub enum AppAction {
-    Wallpapers,
-    WallpaperDim(f32),
-    GameWindow(bool),
+    GameWindow(CloseAction),
     InstanceFolderChanged,
+    ThemeChanged,
+    ClockStyle(crate::home_widgets::Style),
+    ClockScale(f32),
+    Clock24h(bool),
+    HomeAutohideChanged,
+    ResetDefaults,
 }
 
+#[derive(Clone, Default)]
 pub(super) struct Art {
-    cover: TextureHandle,
-    icons: TextureHandle,
-    doodle: TextureHandle,
-    laika: TextureHandle,
+    cover: std::cell::RefCell<Option<TextureHandle>>,
+    icons: std::cell::RefCell<Option<TextureHandle>>,
+    doodle: std::cell::RefCell<Option<TextureHandle>>,
+    laika: std::cell::RefCell<Option<TextureHandle>>,
+    laika2: std::cell::RefCell<Option<TextureHandle>>,
+    laika_glow: std::cell::RefCell<Option<TextureHandle>>,
 }
 impl Art {
-    pub(super) fn new(ctx: &egui::Context) -> Self {
-        let load = |name, data| {
-            let pixels = image::load_from_memory(data)
-                .expect("valid bundled profile artwork")
-                .into_rgba8();
-            load_image(ctx, name, &pixels, egui::TextureOptions::LINEAR)
-        };
-        Self {
-            cover: load(
-                "default-profile-cover",
-                include_bytes!("art/default-cover.jpg"),
-            ),
-            icons: load("profile-symbols", include_bytes!("art/icons.png")),
-            doodle: {
-                let pixels = image::load_from_memory(include_bytes!("art/doodle.png"))
-                    .expect("valid doodle tile")
+    pub(super) fn new() -> Self {
+        Self::default()
+    }
+
+    fn load_bytes(
+        slot: &std::cell::RefCell<Option<TextureHandle>>,
+        ctx: &egui::Context,
+        name: &str,
+        data: &[u8],
+        opts: egui::TextureOptions,
+    ) -> TextureHandle {
+        slot.borrow_mut()
+            .get_or_insert_with(|| {
+                let pixels = image::load_from_memory(data)
+                    .expect("valid bundled profile artwork")
                     .into_rgba8();
-                load_image(
-                    ctx,
-                    "profile-doodle",
-                    &pixels,
-                    egui::TextureOptions::LINEAR_REPEAT,
-                )
-            },
-            laika: load("laika-portrait", include_bytes!("art/laika.webp")),
+                load_image(ctx, name, &pixels, opts)
+            })
+            .clone()
+    }
+
+    pub(super) fn cover(&self, ctx: &egui::Context) -> TextureHandle {
+        Self::load_bytes(
+            &self.cover,
+            ctx,
+            "default-profile-cover",
+            include_bytes!("art/default-cover.jpg"),
+            egui::TextureOptions::LINEAR,
+        )
+    }
+
+    pub(super) fn icons(&self, ctx: &egui::Context) -> TextureHandle {
+        Self::load_bytes(
+            &self.icons,
+            ctx,
+            "profile-symbols",
+            include_bytes!("art/icons.png"),
+            egui::TextureOptions::LINEAR,
+        )
+    }
+
+    pub(super) fn doodle(&self, ctx: &egui::Context) -> TextureHandle {
+        Self::load_bytes(
+            &self.doodle,
+            ctx,
+            "profile-doodle",
+            include_bytes!("art/doodle.png"),
+            egui::TextureOptions::LINEAR_REPEAT,
+        )
+    }
+
+    pub(super) fn laika(&self, ctx: &egui::Context) -> TextureHandle {
+        Self::load_bytes(
+            &self.laika,
+            ctx,
+            "laika-portrait",
+            include_bytes!("art/laika.webp"),
+            egui::TextureOptions::LINEAR,
+        )
+    }
+
+    pub(super) fn laika2(&self, ctx: &egui::Context) -> TextureHandle {
+        Self::load_bytes(
+            &self.laika2,
+            ctx,
+            "laika-portrait-2",
+            include_bytes!("art/laika-2.webp"),
+            egui::TextureOptions::LINEAR,
+        )
+    }
+
+    pub(super) fn laika_glow(&self, ctx: &egui::Context) -> TextureHandle {
+        Self::load_bytes(
+            &self.laika_glow,
+            ctx,
+            "laika-glow",
+            include_bytes!("art/laika-glow.webp"),
+            egui::TextureOptions::LINEAR,
+        )
+    }
+
+    pub(super) fn release_panel_textures(&self, keep_cover: bool) -> bool {
+        let mut freed = false;
+        for slot in [
+            &self.icons,
+            &self.doodle,
+            &self.laika,
+            &self.laika2,
+            &self.laika_glow,
+        ] {
+            if slot.borrow_mut().take().is_some() {
+                freed = true;
+            }
         }
+        if !keep_cover && self.cover.borrow_mut().take().is_some() {
+            freed = true;
+        }
+        freed
     }
 }
 
@@ -108,35 +211,162 @@ impl Dialog {
     }
 }
 
-pub(super) fn install_fonts(ctx: &egui::Context) {
-    let root = std::env::var_os("WINDIR").map(std::path::PathBuf::from);
-    let mut fonts = egui::FontDefinitions::default();
-    let strong = FontFamily::Name("ika-semibold".into());
-    let mut heavy = fonts.families[&FontFamily::Proportional].clone();
-    if let Some(root) = root {
-        for (file, family, list) in [
-            (
-                "segoeui.ttf",
-                "ika-ui",
-                fonts.families.get_mut(&FontFamily::Proportional).unwrap(),
-            ),
-            ("segoeuib.ttf", "ika-bold", &mut heavy),
-        ] {
-            if let Ok(bytes) = std::fs::read(root.join("Fonts").join(file)) {
-                fonts.font_data.insert(
-                    family.to_owned(),
-                    Arc::new(egui::FontData::from_owned(bytes)),
-                );
-                list.insert(0, family.to_owned());
-            }
-        }
+/// Map a read-only system font file directly into the address space so Windows
+/// accounts for its pages as shareable clean file-backed pages instead of
+/// Private Working Set (~5.5 MiB saved at startup across Segoe/Cascadia/Georgia).
+fn mmap_system_font(path: &std::path::Path) -> Option<egui::FontData> {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::{
+        Foundation::{CloseHandle, HANDLE},
+        System::Memory::{CreateFileMappingW, FILE_MAP_READ, MapViewOfFile, PAGE_READONLY},
+    };
+    let file = std::fs::File::open(path).ok()?;
+    let len = usize::try_from(file.metadata().ok()?.len()).ok()?;
+    if len == 0 {
+        return None;
     }
-    fonts.families.insert(strong, heavy);
-    crate::home_widgets::add_font(&mut fonts);
-    ctx.set_fonts(fonts);
+    unsafe {
+        let mapping = CreateFileMappingW(
+            HANDLE(file.as_raw_handle()),
+            None,
+            PAGE_READONLY,
+            0,
+            0,
+            None,
+        )
+        .ok()?;
+        let view = MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, len);
+        // Closing the section handle keeps the mapped view valid until process exit.
+        let _ = CloseHandle(mapping);
+        if view.Value.is_null() {
+            return None;
+        }
+        let slice = std::slice::from_raw_parts(view.Value.cast::<u8>(), len);
+        Some(egui::FontData::from_static(slice))
+    }
 }
 
-fn font(size: f32, bold: bool) -> FontId {
+pub(super) fn install_fonts(ctx: &egui::Context) {
+    static SHARED_FONTS: std::sync::OnceLock<egui::FontDefinitions> = std::sync::OnceLock::new();
+    let fonts = SHARED_FONTS.get_or_init(|| {
+        let root = std::env::var_os("WINDIR").map(std::path::PathBuf::from);
+        let mut fonts = egui::FontDefinitions::default();
+        let strong = FontFamily::Name("ika-semibold".into());
+        let black = FontFamily::Name("ika-heavy".into());
+        let mono_bold = FontFamily::Name("ika-mono-bold".into());
+        let mut heavy = fonts.families[&FontFamily::Proportional].clone();
+        let mut mono_heavy = fonts.families[&FontFamily::Monospace].clone();
+        let mut loaded_ui = false;
+        let mut loaded_mono = false;
+        if let Some(root) = &root {
+            let dir = root.join("Fonts");
+            for (file, family, list) in [
+                (
+                    "segoeui.ttf",
+                    "ika-ui",
+                    fonts.families.get_mut(&FontFamily::Proportional).unwrap(),
+                ),
+                ("segoeuib.ttf", "ika-bold", &mut heavy),
+            ] {
+                if let Some(data) = mmap_system_font(&dir.join(file)) {
+                    fonts.font_data.insert(family.to_owned(), Arc::new(data));
+                    list.insert(0, family.to_owned());
+                    if family == "ika-ui" {
+                        loaded_ui = true;
+                    }
+                }
+            }
+            let mut ultra = heavy.clone();
+            if let Some(data) = mmap_system_font(&dir.join("seguibl.ttf")) {
+                fonts.font_data.insert("ika-black".into(), Arc::new(data));
+                ultra.insert(0, "ika-black".into());
+            }
+            fonts.families.insert(black, ultra);
+            let mono_list = fonts.families.get_mut(&FontFamily::Monospace).unwrap();
+            if let Some(data) = mmap_system_font(&dir.join("CascadiaMono.ttf")) {
+                fonts.font_data.insert("ika-mono".into(), Arc::new(data));
+                mono_list.insert(0, "ika-mono".into());
+                mono_heavy.insert(0, "ika-mono".into());
+                loaded_mono = true;
+            } else {
+                if let Some(data) = mmap_system_font(&dir.join("consola.ttf")) {
+                    fonts.font_data.insert("ika-mono".into(), Arc::new(data));
+                    mono_list.insert(0, "ika-mono".into());
+                    loaded_mono = true;
+                }
+                if let Some(data) = mmap_system_font(&dir.join("consolab.ttf")) {
+                    fonts
+                        .font_data
+                        .insert("ika-mono-bold".into(), Arc::new(data));
+                    mono_heavy.insert(0, "ika-mono-bold".into());
+                }
+            }
+        } else {
+            fonts.families.insert(black, heavy.clone());
+        }
+        let mut serif_reg = fonts.families[&FontFamily::Proportional].clone();
+        let mut serif_it = fonts.families[&FontFamily::Proportional].clone();
+        if let Some(root) = &root {
+            let dir = root.join("Fonts");
+            if let Some(data) = mmap_system_font(&dir.join("georgia.ttf")) {
+                fonts.font_data.insert("ika-georgia".into(), Arc::new(data));
+                serif_reg.insert(0, "ika-georgia".into());
+            }
+            if let Some(data) = mmap_system_font(&dir.join("georgiai.ttf")) {
+                fonts
+                    .font_data
+                    .insert("ika-georgia-i".into(), Arc::new(data));
+                serif_it.insert(0, "ika-georgia-i".into());
+            }
+        }
+        fonts
+            .families
+            .insert(FontFamily::Name("ika-serif".into()), serif_reg);
+        fonts
+            .families
+            .insert(FontFamily::Name("ika-serif-italic".into()), serif_it);
+        fonts.families.insert(strong.clone(), heavy);
+        fonts.families.insert(mono_bold, mono_heavy);
+        if let Some(root) = &root {
+            let dir = root.join("Fonts");
+            if let Some(data) = mmap_system_font(&dir.join("seguisym.ttf")) {
+                let name = "ika-symbol";
+                fonts.font_data.insert(name.to_owned(), Arc::new(data));
+                for fam in [
+                    FontFamily::Proportional,
+                    FontFamily::Monospace,
+                    strong.clone(),
+                    FontFamily::Name("ika-heavy".into()),
+                ] {
+                    if let Some(list) = fonts.families.get_mut(&fam) {
+                        list.push(name.to_owned());
+                    }
+                }
+            }
+        }
+        // Drop egui's bundled Ubuntu-Light and Hack fallbacks when Windows
+        // Segoe UI and Cascadia/Consolas loaded, avoiding duplicate ab_glyph tables.
+        if loaded_ui {
+            fonts.font_data.remove("Ubuntu-Light");
+            for list in fonts.families.values_mut() {
+                list.retain(|name| name != "Ubuntu-Light");
+            }
+        }
+        if loaded_mono {
+            fonts.font_data.remove("Hack");
+            for list in fonts.families.values_mut() {
+                list.retain(|name| name != "Hack");
+            }
+        }
+        crate::home_widgets::add_font(&mut fonts);
+        crate::comparador::install_fonts(&mut fonts);
+        crate::gestor::install_fonts(&mut fonts);
+        fonts
+    });
+    ctx.set_fonts(fonts.clone());
+}
+
+pub(super) fn font(size: f32, bold: bool) -> FontId {
     FontId::new(
         size,
         if bold {
@@ -147,7 +377,7 @@ fn font(size: f32, bold: bool) -> FontId {
     )
 }
 
-fn label(
+pub(super) fn label(
     p: &Painter,
     xy: Pos2,
     align: Align2,
@@ -158,7 +388,7 @@ fn label(
 ) -> Rect {
     p.text(xy, align, text, font(size, bold), color)
 }
-fn text(text: &str, size: f32, bold: bool, color: Color32) -> egui::RichText {
+pub(super) fn text(text: &str, size: f32, bold: bool, color: Color32) -> egui::RichText {
     egui::RichText::new(text)
         .font(font(size, bold))
         .color(color)
@@ -166,10 +396,14 @@ fn text(text: &str, size: f32, bold: bool, color: Color32) -> egui::RichText {
 fn rgba(r: u8, g: u8, b: u8, a: u8) -> Color32 {
     Color32::from_rgba_unmultiplied(r, g, b, a)
 }
-fn rect(xy: Pos2, x: f32, y: f32, w: f32, h: f32) -> Rect {
+pub(super) fn rect(xy: Pos2, x: f32, y: f32, w: f32, h: f32) -> Rect {
     Rect::from_min_size(xy + vec2(x, y), vec2(w.max(1.), h.max(1.)))
 }
-fn outline(p: &Painter, rect: Rect, radius: f32, fill: Color32, border: Color32) {
+/// Preferences draws its panels, rows, chips and buttons without borders: only the fill.
+fn fill_only(p: &Painter, rect: Rect, radius: f32, fill: Color32, _border: Color32) {
+    p.rect_filled(rect, radius, fill);
+}
+pub(super) fn outline(p: &Painter, rect: Rect, radius: f32, fill: Color32, border: Color32) {
     p.rect(
         rect,
         radius,
@@ -179,44 +413,137 @@ fn outline(p: &Painter, rect: Rect, radius: f32, fill: Color32, border: Color32)
     );
 }
 
-fn quad(points: &mut Vec<Pos2>, from: Pos2, control: Pos2, to: Pos2) {
-    for n in 1..=9 {
-        let t = n as f32 / 9.;
-        points.push(from.lerp(control, t).lerp(control.lerp(to, t), t));
-    }
-}
-pub(super) fn rounded(rect: Rect, tl: f32, tr: f32, br: f32, bl: f32) -> Vec<Pos2> {
-    let [x, y, r, b] = [rect.left(), rect.top(), rect.right(), rect.bottom()];
-    let mut points = vec![pos2(x + tl, y), pos2(r - tr, y)];
-    if tr > 0. {
-        quad(&mut points, pos2(r - tr, y), pos2(r, y), pos2(r, y + tr));
-    }
-    points.push(pos2(r, b - br));
-    if br > 0. {
-        quad(&mut points, pos2(r, b - br), pos2(r, b), pos2(r - br, b));
-    }
-    points.push(pos2(x + bl, b));
-    if bl > 0. {
-        quad(&mut points, pos2(x + bl, b), pos2(x, b), pos2(x, b - bl));
-    }
-    points.push(pos2(x, y + tl));
-    if tl > 0. {
-        quad(&mut points, pos2(x, y + tl), pos2(x, y), pos2(x + tl, y));
+fn rounded_arc(
+    px: f32,
+    rect: Rect,
+    tl: f32,
+    tr: f32,
+    br: f32,
+    bl: f32,
+) -> Vec<Pos2> {
+    let max_r = 0.5 * rect.width().min(rect.height());
+    let [tl, tr, br, bl] = [tl, tr, br, bl].map(|r| r.clamp(0., max_r));
+    let corners = [
+        (pos2(rect.right() - tr, rect.top() + tr), tr, -90.0_f32),
+        (pos2(rect.right() - br, rect.bottom() - br), br, 0.0_f32),
+        (pos2(rect.left() + bl, rect.bottom() - bl), bl, 90.0_f32),
+        (pos2(rect.left() + tl, rect.top() + tl), tl, 180.0_f32),
+    ];
+    let mut points = Vec::new();
+    for (center, r, angle) in corners {
+        if r <= 0.0 {
+            points.push(center);
+        } else {
+            let steps = (r * px * 2.0).ceil().clamp(24., 96.) as u32;
+            for step in 0..=steps {
+                let unit = Vec2::angled((angle + 90. * step as f32 / steps as f32).to_radians());
+                points.push(center + unit * r);
+            }
+        }
     }
     points
 }
+pub(super) fn circular_rounded(
+    p: &Painter,
+    rect: Rect,
+    tl: f32,
+    tr: f32,
+    br: f32,
+    bl: f32,
+) -> Vec<Pos2> {
+    let scale = p.ctx().layer_transform_to_global(p.layer_id()).map_or(1., |t| t.scaling);
+    let px = p.ctx().pixels_per_point() * scale;
+    rounded_arc(px, rect, tl, tr, br, bl)
+}
+pub(super) fn rounded(rect: Rect, tl: f32, tr: f32, br: f32, bl: f32) -> Vec<Pos2> {
+    rounded_arc(1.0, rect, tl, tr, br, bl)
+}
 pub(super) fn photo(p: &Painter, id: egui::TextureId, rect: Rect, uv: Rect, vs: &[Pos2], tint: Color32) {
+    if !rect.is_positive() {
+        return;
+    }
+    let mut clean: Vec<Pos2> = Vec::with_capacity(vs.len());
+    for &pt in vs {
+        if clean.last().is_none_or(|prev| (*prev - pt).length_sq() > 1e-6) {
+            clean.push(pt);
+        }
+    }
+    if clean.len() >= 2 && (clean[0] - *clean.last().unwrap()).length_sq() <= 1e-6 {
+        clean.pop();
+    }
+    let n = clean.len();
+    if n < 3 {
+        return;
+    }
+    let mut signed_area = 0.0_f32;
+    let mut center = Vec2::ZERO;
+    for i in 0..n {
+        let a = clean[i];
+        let b = clean[(i + 1) % n];
+        signed_area += a.x * b.y - b.x * a.y;
+        center += a.to_vec2();
+    }
+    if signed_area.abs() <= 1e-4 {
+        return;
+    }
+    let center = (center / n as f32).to_pos2();
+    let sign = if signed_area > 0.0 { 1.0_f32 } else { -1.0_f32 };
+    let edge_normal = |a: Pos2, b: Pos2| -> Vec2 {
+        let d = b - a;
+        let len = d.length().max(1e-6);
+        vec2(d.y * sign / len, -d.x * sign / len)
+    };
+    let scale = p.ctx().layer_transform_to_global(p.layer_id()).map_or(1., |t| t.scaling);
+    let px = (p.ctx().pixels_per_point() * scale).max(0.5);
+    let half_feather = 0.6 / px;
+    let uv_at = |pos: Pos2| -> Pos2 {
+        let rel = ((pos - rect.min) / rect.size()).clamp(Vec2::ZERO, Vec2::ONE);
+        uv.min + uv.size() * rel
+    };
+
     let mut mesh = Mesh::with_texture(id);
-    for &pos in vs {
-        let rel = (pos - rect.min) / rect.size();
+    mesh.vertices.push(egui::epaint::Vertex {
+        pos: center,
+        uv: uv_at(center),
+        color: tint,
+    });
+    for i in 0..n {
+        let prev = clean[(i + n - 1) % n];
+        let curr = clean[i];
+        let next = clean[(i + 1) % n];
+        let n0 = edge_normal(prev, curr);
+        let n1 = edge_normal(curr, next);
+        let avg = n0 + n1;
+        let len_sq = avg.length_sq();
+        let miter = if len_sq > 1e-6 {
+            let dir = avg / len_sq.sqrt();
+            dir / dir.dot(n1).max(0.5)
+        } else {
+            n1
+        };
+        let max_in = (curr - center).length() * 0.45;
+        let in_pos = curr - miter * half_feather.min(max_in);
+        let out_pos = curr + miter * half_feather;
         mesh.vertices.push(egui::epaint::Vertex {
-            pos,
-            uv: uv.min + uv.size() * rel,
+            pos: in_pos,
+            uv: uv_at(in_pos),
             color: tint,
         });
+        mesh.vertices.push(egui::epaint::Vertex {
+            pos: out_pos,
+            uv: uv_at(out_pos),
+            color: Color32::TRANSPARENT,
+        });
     }
-    for i in 1..vs.len().saturating_sub(1) {
-        mesh.add_triangle(0, i as u32, i as u32 + 1);
+    for i in 0..n {
+        let j = (i + 1) % n;
+        let a_in = 1 + (i * 2) as u32;
+        let a_out = a_in + 1;
+        let b_in = 1 + (j * 2) as u32;
+        let b_out = b_in + 1;
+        mesh.add_triangle(0, a_in, b_in);
+        mesh.add_triangle(a_in, a_out, b_in);
+        mesh.add_triangle(b_in, a_out, b_out);
     }
     p.add(egui::Shape::mesh(mesh));
 }
@@ -226,7 +553,7 @@ fn head(p: &Painter, tex: &TextureHandle, rect: Rect, radius: f32) {
         tex.id(),
         rect,
         FULL_UV,
-        &rounded(rect, radius, radius, radius, radius),
+        &circular_rounded(p, rect, radius, radius, radius, radius),
         Color32::WHITE,
     );
 }
@@ -240,13 +567,14 @@ fn pixel_head(p: &Painter, tex: &TextureHandle, rect: Rect, radius: f32) {
     head(p, tex, pixel_head_rect(rect, p.ctx().pixels_per_point()), radius);
 }
 fn icon(p: &Painter, art: &Art, index: usize, center: Pos2, size: f32, tint: Color32) {
-    let atlas_width = art.icons.size_vec2().x / 3.;
+    let icons = art.icons(p.ctx());
+    let atlas_width = icons.size_vec2().x / 3.;
     let uv = Rect::from_min_max(
         pos2((index * 24 + 2) as f32 / atlas_width, 2. / 24.),
         pos2((index * 24 + 22) as f32 / atlas_width, 22. / 24.),
     );
     p.image(
-        art.icons.id(),
+        icons.id(),
         Rect::from_center_size(center, Vec2::splat(size)),
         uv,
         tint,
@@ -261,31 +589,16 @@ pub(super) fn shadow(p: &Painter, rect: Rect, radius: f32, a: u8) {
         );
     }
 }
-fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
+pub(super) fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
     let f = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * t) as u8;
     Color32::from_rgb(f(a.r(), b.r()), f(a.g(), b.g()), f(a.b(), b.b()))
 }
+fn mix_rgba(a: Color32, b: Color32, t: f32) -> Color32 {
+    let f = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * t).round().clamp(0., 255.) as u8;
+    Color32::from_rgba_premultiplied(f(a.r(), b.r()), f(a.g(), b.g()), f(a.b(), b.b()), f(a.a(), b.a()))
+}
 pub(super) fn ring(p: &Painter, rect: Rect, radius: f32, width: f32, color: impl Fn(Pos2) -> Color32) {
-    let outer = rounded(rect, radius, radius, radius, radius);
-    let inner = rounded(
-        rect.shrink(width),
-        radius - width,
-        radius - width,
-        radius - width,
-        radius - width,
-    );
-    let mut mesh = Mesh::default();
-    for (i, (&a, &b)) in outer.iter().zip(&inner).enumerate() {
-        let mut push = |pos| mesh.colored_vertex(pos, color(pos));
-        push(a);
-        push(b);
-        if i != 0 {
-            let n = (i * 2) as u32;
-            mesh.add_triangle(n - 2, n - 1, n);
-            mesh.add_triangle(n, n - 1, n + 1);
-        }
-    }
-    p.add(egui::Shape::mesh(mesh));
+    window_frame(p, rect, radius, Color32::TRANSPARENT, width, color);
 }
 /// Paint the fill and gradient stroke on the same circular outline. Meshes
 /// do not get egui's edge feathering, so supply a one-pixel coverage ramp.
@@ -301,10 +614,10 @@ pub(super) fn window_frame(
     let px = p.ctx().pixels_per_point() * scale;
     let radius = radius.min(0.5 * rect.width().min(rect.height()));
     let width = width.min(radius * 0.5);
-    let feather = (0.5 / px).min(width * 0.5);
+    let feather = (0.75 / px).min(width * 0.45);
     let inset = [-feather, feather, width - feather, width + feather];
     let corner_box = rect.shrink(radius);
-    let steps = (radius * px * 0.65).ceil().clamp(12., 64.) as u32;
+    let steps = (radius * px * 2.0).ceil().clamp(24., 96.) as u32;
     let mut mesh = Mesh::default();
     let corners = [
         (corner_box.right_top(), -90.0_f32),
@@ -361,6 +674,11 @@ pub(super) fn dialog_frame(
         Color32::from_rgb(r, g, b)
     });
 }
+pub(super) fn dialog_stroke(
+    p: &Painter, rect: Rect, radius: f32, width: f32, phase: f32,
+) {
+    dialog_frame(p, rect, radius, Color32::TRANSPARENT, width, phase);
+}
 fn cross(p: &Painter, at: Pos2, size: f32, width: f32, color: Color32) {
     for sign in [-1., 1.] {
         let shift = vec2(size * 0.5, sign * size * 0.5);
@@ -379,10 +697,9 @@ fn chevron(p: &Painter, center: Pos2, dir: f32, size: f32, color: Color32) {
 }
 fn click(ui: &Ui, rect: Rect, id: impl std::hash::Hash) -> Response {
     ui.interact(rect, ui.id().with(id), Sense::click())
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 fn close_x(ui: &Ui, rect: Rect) -> bool {
-    let r = click(ui, rect, "close").on_hover_text("Cerrar ventana");
+    let r = click(ui, rect, "close");
     if r.hovered() {
         ui.painter()
             .rect_filled(rect.shrink(4.), 7., rgba(225, 37, 90, 82));
@@ -396,7 +713,7 @@ fn close_x(ui: &Ui, rect: Rect) -> bool {
     );
     r.clicked()
 }
-fn button(ui: &Ui, rect: Rect, caption: &str, accent: bool) -> bool {
+pub(super) fn button(ui: &Ui, rect: Rect, caption: &str, accent: bool) -> bool {
     let r = click(ui, rect, caption);
     let hot = r.hovered();
     let p = ui.painter();
@@ -420,7 +737,7 @@ fn button(ui: &Ui, rect: Rect, caption: &str, accent: bool) -> bool {
             );
         }
     }
-    outline(
+    fill_only(
         p,
         rect,
         if accent { 12. } else { 8. },
@@ -435,7 +752,7 @@ fn button(ui: &Ui, rect: Rect, caption: &str, accent: bool) -> bool {
         p,
         rect.center(),
         Align2::CENTER_CENTER,
-        caption,
+        &t(caption),
         14.,
         true,
         INK,
@@ -475,7 +792,7 @@ fn edit(
     response
 }
 fn skin_input_frame(ui: &Ui, area: Rect, border: Color32) {
-    outline(ui.painter(), area, 8., FIELD, border);
+    fill_only(ui.painter(), area, 8., FIELD, border);
 }
 fn inside<R>(
     ui: &mut Ui,
@@ -503,24 +820,65 @@ impl Profile {
         let rect = Rect::from_min_size(pos2(x, y), vec2(w, h));
         let p = ui.painter_at(rect);
         let at = |x, y| rect.min + vec2(x, y) * s;
-        // Exact silhouette of the WebView2 profile clip. The tray beneath has no card baked in.
-        let mut points = vec![at(2., 50.), at(2., 30.)];
-        quad(&mut points, at(2., 30.), at(2., 2.), at(30., 2.));
-        points.extend([at(274., 2.), at(298., 26.), at(230., 94.), at(30., 94.)]);
-        quad(&mut points, at(30., 94.), at(2., 94.), at(2., 66.));
+        // Exact silhouette of the WebView2 profile clip, inset inside DOCK_EDGES so circular corners never clip the border.
+        let scale = p.ctx().layer_transform_to_global(p.layer_id()).map_or(1., |t| t.scaling);
+        let px = p.ctx().pixels_per_point() * scale;
+        let arc_steps = (27. * s * px * 2.0).ceil().clamp(24., 64.) as u32;
+        let mut points = Vec::with_capacity(arc_steps as usize * 2 + 8);
+        for step in 0..=arc_steps {
+            let angle = (180.0 + 90.0 * step as f32 / arc_steps as f32).to_radians();
+            points.push(at(30., 30.) + Vec2::angled(angle) * (26.8 * s));
+        }
+        points.extend([at(273.5, 3.2), at(296.3, 26.), at(229.5, 92.8)]);
+        for step in 0..=arc_steps {
+            let angle = (90.0 + 90.0 * step as f32 / arc_steps as f32).to_radians();
+            points.push(at(30., 66.) + Vec2::angled(angle) * (26.8 * s));
+        }
         let art = self.art.as_ref().unwrap();
-        let (tex, crop) = self
-            .image
-            .as_ref()
-            .map_or((&art.cover, Crop::default()), |i| (i, self.data.crop));
+        let default_cover;
+        let (tex, crop) = match self.image.as_ref() {
+            Some(i) => (i, self.data.crop),
+            None => {
+                default_cover = art.cover(ui.ctx());
+                (&default_cover, Crop::default())
+            }
+        };
         photo(
             &p,
             tex.id(),
             rect,
             cover_uv(rect.size(), tex.size_vec2(), crop),
             &points,
-            Color32::from_gray(105),
+            Color32::WHITE,
         );
+        let y_mid = rect.top() + rect.height() * 0.35;
+        let mut fade_pts = Vec::with_capacity(points.len() + 2);
+        for i in 0..points.len() {
+            let a = points[i];
+            let b = points[(i + 1) % points.len()];
+            let a_in = a.y >= y_mid;
+            let b_in = b.y >= y_mid;
+            if a_in {
+                fade_pts.push(a);
+            }
+            if a_in != b_in {
+                let t = (y_mid - a.y) / (b.y - a.y);
+                fade_pts.push(pos2(a.x + (b.x - a.x) * t, y_mid));
+            }
+        }
+        if fade_pts.len() >= 3 {
+            let mut mesh = egui::Mesh::default();
+            let span = (rect.bottom() - y_mid).max(1.);
+            for pt in &fade_pts {
+                let t = ((pt.y - y_mid) / span).clamp(0., 1.);
+                let alpha = (218. * t).round() as u8;
+                mesh.colored_vertex(*pt, Color32::from_rgba_unmultiplied(4, 4, 22, alpha));
+            }
+            for i in 1..(fade_pts.len() - 1) {
+                mesh.add_triangle(0, i as u32, (i + 1) as u32);
+            }
+            p.add(mesh);
+        }
         let mut avatar = Rect::from_min_size(at(19., 19.), Vec2::splat(58. * s));
         if let Some(t) = &self.avatar {
             if self.avatar_is_skin {
@@ -575,6 +933,7 @@ impl Profile {
         panel: Panel,
         dim: f32,
         border_phase: f32,
+        backdrop: f32,
     ) -> Actions {
         let bounds = ui.max_rect();
         let friends = panel == Panel::Friends;
@@ -592,14 +951,7 @@ impl Profile {
         self.dialog.surface = Some(area);
         // Preferences is a floating panel. Friends keeps its own backdrop.
         if friends {
-            let bottom = bounds.bottom()
-                - crate::dock::reserved_height(window) / window.scale_factor() as f32;
-            let veil = Rect::from_min_max(
-                bounds.min + vec2(0., 52.),
-                pos2(bounds.right(), bottom.max(bounds.top() + 52.)),
-            );
-            ui.painter()
-                .rect_filled(veil, 0., Color32::from_black_alpha(199));
+            paint_modal_backdrop(ui, window, backdrop, 199.);
         }
         let mut cmd = Actions::default();
         if ui.input(|i| {
@@ -607,41 +959,50 @@ impl Profile {
                 && i.pointer.interact_pos().is_some_and(|p| !area.contains(p))
         }) {
             cmd.close = true;
-            if friends {
-                return cmd;
-            }
         }
 
-        egui::Area::new(if friends {
-            egui::Id::new("ika-friends-window")
-        } else {
-            preferences_layer().id
-        })
-        .order(egui::Order::Foreground)
-        .fixed_pos(area.min)
-        .default_size(area.size())
-        .movable(false)
-        .constrain(false)
-        .show(ctx, |ui| {
-            ui.set_min_size(area.size());
-            ui.spacing_mut().item_spacing = vec2(6., 8.);
-            ui.visuals_mut().override_text_color = Some(INK);
-            let r = if friends { 15. } else { 21. };
-            shadow(ui.painter(), area, r, 19);
-            dialog_frame(ui.painter(), area, r, SURFACE, if friends { 1.6 } else { 1.8 }, border_phase);
-            if friends {
-                self.friends_ui(ui, area, &mut cmd);
-            } else {
-                self.settings_ui(ui, area, gpu, dim, &mut cmd);
-                self.resize_preferences(ui, area, bounds, &mut cmd);
-            }
-        });
+        egui::Area::new(preferences_layer().id)
+            .order(preferences_layer().order)
+            .fixed_pos(area.min)
+            .default_size(area.size())
+            .movable(false)
+            .constrain(false)
+            .show(ctx, |ui| {
+                ui.set_min_size(area.size());
+                ui.spacing_mut().item_spacing = vec2(6., 8.);
+                ui.visuals_mut().override_text_color = Some(INK);
+                let r = if friends { 15. } else { 21. };
+                shadow(ui.painter(), area, r, 19);
+                dialog_frame(ui.painter(), area, r, SURFACE, if friends { 1.6 } else { 1.8 }, border_phase);
+                if friends {
+                    self.friends_ui(ui, area, &mut cmd);
+                } else {
+                    self.settings_ui(ui, area, gpu, dim, border_phase, &mut cmd);
+                    self.resize_preferences(ui, area, bounds, &mut cmd);
+                }
+            });
         cmd
     }
 }
 
 pub(super) fn preferences_layer() -> egui::LayerId {
     egui::LayerId::new(egui::Order::Foreground, egui::Id::new("ika-settings-window"))
+}
+
+pub(super) fn modal_backdrop_layer() -> egui::LayerId {
+    egui::LayerId::new(egui::Order::Foreground, egui::Id::new("ika-modal-backdrop"))
+}
+
+pub(super) fn paint_modal_backdrop(ui: &Ui, window: &Window, backdrop: f32, max_alpha: f32) {
+    let bounds = ui.max_rect();
+    let painter = ui.painter().clone().with_layer_id(modal_backdrop_layer());
+    crate::dock::paint_backdrop_above_dock(
+        &painter,
+        bounds,
+        window,
+        bounds.top(),
+        Color32::from_black_alpha((max_alpha * backdrop.clamp(0., 1.)).round() as u8),
+    );
 }
 
 fn preferences_rect(bounds: Rect, geometry: storage::PreferencesGeometry) -> Rect {
@@ -746,95 +1107,38 @@ fn normal(s: &str) -> String {
 #[derive(Clone, Copy)]
 struct SettingResult {
     page: usize,
+    sub_sec: Option<AppearanceSec>,
     title: &'static str,
     key: &'static str,
     aliases: &'static str,
 }
 const RESULTS: &[SettingResult] = &[
-    SettingResult {
-        page: 0,
-        title: "Nombre para Mostrar (Display Name)",
-        key: "display-name",
-        aliases: "nombre apodo perfil",
-    },
-    SettingResult {
-        page: 0,
-        title: "Nombre de Usuario / Handle",
-        key: "handle",
-        aliases: "usuario username cuenta identificador",
-    },
-    SettingResult {
-        page: 0,
-        title: "Frase de Estado",
-        key: "status-quote",
-        aliases: "mensaje bocadillo perfil",
-    },
-    SettingResult {
-        page: 0,
-        title: "Cambiar avatar",
-        key: "avatar",
-        aliases: "foto imagen perfil skin",
-    },
-    SettingResult {
-        page: 2,
-        title: "Cambiar portada",
-        key: "cover",
-        aliases: "imagen vídeo video perfil cambiar wallpaper",
-    },
-    SettingResult {
-        page: 2,
-        title: "Ajustar encuadre",
-        key: "crop",
-        aliases: "portada recortar zoom imagen video",
-    },
-    SettingResult {
-        page: 1,
-        title: "Carpeta raíz de Instancias / Minecraft",
-        key: "instance-folder",
-        aliases: "instalaciones directorio ruta carpetas recursos perfiles",
-    },
-    SettingResult {
-        page: 1,
-        title: "Al iniciar el juego",
-        key: "launch-window-action",
-        aliases: "arranque ocultar ventana minecraft",
-    },
-    SettingResult {
-        page: 2,
-        title: "Wallpapers",
-        key: "wallpapers",
-        aliases: "catálogo biblioteca imágenes fondos",
-    },
-    SettingResult {
-        page: 2,
-        title: "Oscurecer el fondo",
-        key: "dim",
-        aliases: "brillo oscuridad intensidad wallpaper",
-    },
-    SettingResult {
-        page: 3,
-        title: "Abrir Ika automáticamente al arrancar el ordenador",
-        key: "autostart",
-        aliases: "windows sistema inicio arranque autostart",
-    },
-    SettingResult {
-        page: 3,
-        title: "Oneko · Mascota de escritorio",
-        key: "oneko",
-        aliases: "oneko gato gatito pet mascota kyrie25 cursor",
-    },
-    SettingResult {
-        page: 4,
-        title: "Idioma de la interfaz",
-        key: "language",
-        aliases: "idioma español inglés language english traducción",
-    },
-    SettingResult {
-        page: 5,
-        title: "Acerca de Ika Launcher",
-        key: "about",
-        aliases: "laika créditos historia",
-    },
+    SettingResult { page: 0, sub_sec: None, title: "Nombre para Mostrar (Display Name)", key: "display-name", aliases: "nombre apodo perfil display name" },
+    SettingResult { page: 0, sub_sec: None, title: "Nombre de Usuario / Handle", key: "handle", aliases: "usuario username cuenta identificador handle" },
+    SettingResult { page: 0, sub_sec: None, title: "Frase de Estado", key: "status-quote", aliases: "mensaje bocadillo perfil quote status" },
+    SettingResult { page: 0, sub_sec: None, title: "Cambiar avatar", key: "avatar", aliases: "foto imagen perfil skin avatar" },
+    SettingResult { page: 1, sub_sec: None, title: "Carpeta raíz de Instancias / Minecraft", key: "instance-folder", aliases: "instalaciones directorio ruta carpetas recursos perfiles" },
+    SettingResult { page: 1, sub_sec: None, title: "Al iniciar el juego", key: "launch-window-action", aliases: "arranque ocultar cerrar mantener ventana minecraft" },
+    SettingResult { page: 2, sub_sec: None, title: "Temas de Color de la Interfaz", key: "themes", aliases: "color colores temas indigo crimson sakura esmeralda celeste magma aurora" },
+    SettingResult { page: 2, sub_sec: None, title: "Tema según el fondo", key: "theme-auto", aliases: "auto automatico colores fondo wallpaper tema" },
+    SettingResult { page: 2, sub_sec: Some(AppearanceSec::Inicio), title: "Reloj (Estilo, Escala y Formato)", key: "clock", aliases: "reloj clock pixel minecraft ios oneui mond palabras anillo 12h 24h ampm fecha" },
+    SettingResult { page: 2, sub_sec: Some(AppearanceSec::Inicio), title: "Escala del reloj", key: "clock-scale", aliases: "tamaño zoom reloj clock scale" },
+    SettingResult { page: 2, sub_sec: Some(AppearanceSec::Inicio), title: "Visor de instancias y Cuadrícula Grid", key: "home-instances", aliases: "carrusel coverflow cuadricula grid bloques escritorio libre carpetas" },
+    SettingResult { page: 2, sub_sec: Some(AppearanceSec::Inicio), title: "Ocultar visor automáticamente", key: "autohide-instances", aliases: "autohide ocultar carrusel inicio" },
+    SettingResult { page: 2, sub_sec: Some(AppearanceSec::Inicio), title: "Animación de las ventanas", key: "window-anim", aliases: "crt tubo suave deslizar despliegue 3d holograma portal animacion ventanas" },
+    SettingResult { page: 2, sub_sec: Some(AppearanceSec::Consola), title: "Consola · Efecto de desenfoque (Blur)", key: "console-blur", aliases: "consola blur desenfoque cristal" },
+    SettingResult { page: 2, sub_sec: Some(AppearanceSec::Consola), title: "Consola · Auto-scroll en vivo", key: "console-autoscroll", aliases: "consola autoscroll desplazamiento lineas" },
+    SettingResult { page: 2, sub_sec: Some(AppearanceSec::Consola), title: "Consola · Coloreado de sintaxis arcade", key: "console-colors", aliases: "consola colores sintaxis arcade errores" },
+    SettingResult { page: 2, sub_sec: Some(AppearanceSec::Comparador), title: "Comparador · Destacar diferencias con neón", key: "diff-glow", aliases: "comparador neon diferencias mods" },
+    SettingResult { page: 2, sub_sec: Some(AppearanceSec::Comparador), title: "Comparador · Vista compacta de mods", key: "diff-compact", aliases: "comparador compacta filas mods" },
+    SettingResult { page: 2, sub_sec: Some(AppearanceSec::Gestor), title: "Gestor · Insignias de versión y loader", key: "inst-badges", aliases: "gestor insignias etiquetas fabric forge neoforge" },
+    SettingResult { page: 2, sub_sec: Some(AppearanceSec::Gestor), title: "Gestor · Efecto 3D tilt en tarjetas", key: "inst-tilt", aliases: "gestor tilt 3d inclinacion tarjetas" },
+    SettingResult { page: 2, sub_sec: Some(AppearanceSec::Servidores), title: "Servidores · Indicador de latencia (Ping)", key: "server-ping", aliases: "servidores ping latencia multijugador" },
+    SettingResult { page: 2, sub_sec: Some(AppearanceSec::Servidores), title: "Servidores · Formato de colores Minecraft en MOTD", key: "server-motd", aliases: "servidores motd colores formato" },
+    SettingResult { page: 3, sub_sec: None, title: "Abrir Ika automáticamente al arrancar el ordenador", key: "autostart", aliases: "windows sistema inicio arranque autostart" },
+    SettingResult { page: 3, sub_sec: None, title: "Oneko · Mascota de escritorio", key: "oneko", aliases: "oneko gato gatito pet mascota kyrie25 cursor" },
+    SettingResult { page: 4, sub_sec: None, title: "Idioma de la interfaz", key: "language", aliases: "idioma español inglés language english traducción" },
+    SettingResult { page: 5, sub_sec: None, title: "Acerca de Ika Launcher", key: "about", aliases: "laika créditos historia restablecer reset version" },
 ];
 fn match_rank(query: &str, item: &SettingResult) -> Option<u16> {
     let words = |s: &str| {
@@ -909,29 +1213,45 @@ fn results(query: &str) -> Vec<&'static SettingResult> {
 }
 
 fn pill(p: &Painter, area: Rect, title: &str, friends: bool) {
+    let title_tr = t(title);
     let r = if friends { 8. } else { 12. };
-    outline(p, area, r, rgba(2, 67, 77, 155), rgba(0, 185, 191, 115));
+    p.rect_filled(area, r, rgba(0, 245, 212, 26));
     if friends {
         ring(p, area, r, 1.2, |xy| {
-            let t = (xy.x - area.left()) / area.width();
+            let k = (xy.x - area.left()) / area.width();
             mix(
                 Color32::from_rgb(7, 56, 67),
                 Color32::from_rgb(0, 235, 226),
-                t,
+                k,
             )
         });
-    } else {
-        p.circle_filled(pos2(area.left() + 13., area.center().y), 3., CYAN);
     }
     label(
         p,
-        area.center() + vec2(if friends { 0. } else { 6. }, -0.5),
+        area.center() + vec2(0., -0.5),
         Align2::CENTER_CENTER,
-        title,
-        if friends { 14. } else { 11.5 },
+        &title_tr,
+        if friends { 14. } else { 11. },
         true,
         CYAN,
     );
+}
+
+fn settings_close_btn(ui: &Ui, rect: Rect) -> bool {
+    let r = click(ui, rect, "settings-top-close");
+    let hot = r.hovered();
+    let p = ui.painter();
+    if hot {
+        p.rect_filled(rect, 8.0, Color32::from_rgb(232, 17, 35));
+    }
+    cross(
+        p,
+        rect.center(),
+        11.2,
+        2.0,
+        if hot { Color32::WHITE } else { Color32::from_white_alpha(230) },
+    );
+    r.clicked()
 }
 
 impl Profile {
@@ -940,19 +1260,22 @@ impl Profile {
         ui: &mut Ui,
         area: Rect,
         gpu: &PaintGpu,
-        dim: f32,
+        _dim: f32,
+        border_phase: f32,
         cmd: &mut Actions,
     ) {
         if self.dialog.page == Some(5) {
-            self.laika_ui(ui, area, cmd);
+            self.laika_ui(ui, area, border_phase, cmd);
             return;
         }
         let art = self.art.as_ref().unwrap();
         let w = area.width();
         let origin = area.min;
-        let shrink = (area.height() / 480.).clamp(0.36, 1.);
-        let cover_h = 260. * shrink;
-        let cover = rect(origin, 1., 1., w - 2., cover_h - 1.);
+        let shrink = (area.height() / 560.).clamp(0.58, 1.);
+        let cover_h = (260. * shrink).round();
+        let cover_inset = 1.4;
+        let cover_r = 21.0 - cover_inset;
+        let cover = rect(origin, cover_inset, cover_inset, w - cover_inset * 2., cover_h - cover_inset);
         let media = self
             .image
             .as_ref()
@@ -963,7 +1286,7 @@ impl Profile {
                     .map(|c| (c.id, vec2(c.width as f32, c.height as f32)))
             });
         let crop = self.crop_edit.unwrap_or(self.data.crop);
-        let vp = rounded(cover, 20., 20., 0., 0.);
+        let vp = circular_rounded(ui.painter(), cover, cover_r, cover_r, 0., 0.);
         let uv = if let Some((id, size)) = media {
             let uv = cover_uv(cover.size(), size, crop);
             photo(ui.painter(), id, cover, uv, &vp, Color32::WHITE);
@@ -974,11 +1297,12 @@ impl Profile {
                 Color32::from_rgb(12, 18, 38),
                 Stroke::NONE,
             ));
+            let doodle = art.doodle(ui.ctx());
             let tiling = cover.size() / 220.;
             let uv = Rect::from_center_size(pos2(0.5, 0.5), tiling);
             photo(
                 ui.painter(),
-                art.doodle.id(),
+                doodle.id(),
                 cover,
                 uv,
                 &vp,
@@ -986,11 +1310,7 @@ impl Profile {
             );
             FULL_UV
         };
-        ui.painter().hline(
-            cover.x_range(),
-            cover.bottom(),
-            Stroke::new(1., rgba(110, 101, 247, 90)),
-        );
+        dialog_stroke(ui.painter(), area, 21.0, 1.8, border_phase);
         let hovered = ui.input(|i| i.pointer.hover_pos().is_some_and(|p| cover.contains(p)));
 
         if let Some(crop) = &mut self.crop_edit {
@@ -1015,9 +1335,7 @@ impl Profile {
                 }
             }
         } else {
-            let drag = ui
-                .interact(cover, ui.id().with("settings-grip"), Sense::drag())
-                .on_hover_cursor(egui::CursorIcon::Grab);
+            let drag = ui.interact(cover, ui.id().with("settings-grip"), Sense::drag());
             if drag.dragged() {
                 let bounds = ui.ctx().content_rect();
                 let lower = bounds.min + Vec2::splat(6.);
@@ -1028,204 +1346,177 @@ impl Profile {
             }
             cmd.save_geometry |=
                 drag.drag_stopped() && self.data.preferences_geometry.origin.is_some();
+            let grip_zone = rect(origin, w * 0.5 - 40., 4., 80., 14.);
+            let grip_hot = ui.input(|i| i.pointer.hover_pos().is_some_and(|p| grip_zone.contains(p)));
+            let bar_w = if grip_hot { 62.0 } else { 46.0 };
+            let bar_r = rect(origin, (w - bar_w) * 0.5, 8., bar_w, 4.);
+            if grip_hot {
+                ui.painter().rect_filled(bar_r.expand(2.0), 4., Color32::from_white_alpha(38));
+            }
             ui.painter().rect_filled(
-                rect(origin, w * 0.5 - 23., 10., 46., 4.),
+                bar_r,
                 3.,
-                rgba(218, 228, 255, 76),
+                Color32::from_white_alpha(if grip_hot { 195 } else { 85 }),
             );
         }
+
+        let badge_w = if self.ui_settings.language == Lang::En { 126. } else { 132. };
         pill(
             ui.painter(),
-            rect(origin, 20., 20., 126., 25.),
+            rect(origin, 20., 16., badge_w, 25.),
             "PREFERENCIAS",
             false,
         );
-        cmd.close |= close_x(ui, rect(origin, w - 55., 14., 34., 36.));
-        if hovered || self.cover_importing {
-            let replace = rect(origin, w - 162., cover_h - 44., 145., 30.);
-            let camera = rect(replace.min, 7., 6., 18., 18.);
+        cmd.close |= settings_close_btn(ui, rect(origin, w - 50., 13., 32., 32.));
+
+        if (hovered || self.cover_importing) && self.crop_edit.is_none() {
             let enabled = self.loaded && !self.cover_importing;
-            if self.crop_edit.is_none() {
-                cmd.cover |= button(
-                    ui,
-                    replace,
-                    if self.cover_importing {
-                        "Cargando…"
-                    } else {
-                        "      Cambiar portada"
-                    },
-                    false,
-                ) && enabled;
-                icon(ui.painter(), art, 7, camera.center(), 16., CYAN);
-                if media.is_some() {
-                    cmd.crop |= button(
-                        ui,
-                        rect(origin, w - 310., cover_h - 44., 140., 30.),
-                        "Ajustar encuadre",
-                        false,
-                    );
-                }
-            }
+            let edit_lbl = if self.cover_importing {
+                t("Cargando…")
+            } else {
+                t("Cambiar portada")
+            };
+            let eg = ui.painter().layout_no_wrap(edit_lbl.clone().into_owned(), font(11.5, true), CYAN);
+            let btn_w = eg.size().x + 40.0;
+            let replace = rect(origin, w - 18. - btn_w, cover_h - 40., btn_w, 28.);
+            let rep_r = click(ui, replace, "btn-cover-edit");
+            fill_only(
+                ui.painter(),
+                replace,
+                8.0,
+                if rep_r.hovered() {
+                    rgba(0, 245, 212, 58)
+                } else {
+                    rgba(10, 15, 30, 220)
+                },
+                if rep_r.hovered() { CYAN } else { rgba(0, 245, 212, 115) },
+            );
+            let cam_col = if rep_r.hovered() { Color32::WHITE } else { CYAN };
+            icon(ui.painter(), art, 7, pos2(replace.left() + 16.0, replace.center().y), 14.5, cam_col);
+            label(
+                ui.painter(),
+                pos2(replace.left() + 29.0, replace.center().y),
+                Align2::LEFT_CENTER,
+                &edit_lbl,
+                11.5,
+                true,
+                cam_col,
+            );
+            cmd.cover |= rep_r.clicked() && enabled;
         }
 
-        let dia = 104. * shrink.max(0.62);
-        let avatar =
-            Rect::from_center_size(pos2(area.center().x, cover.bottom()), Vec2::splat(dia));
-        for i in (1..=9).rev() {
-            ui.painter().rect_filled(
-                avatar.expand(i as f32 * 2.5),
-                21. + i as f32 * 2.5,
-                rgba(0, 188, 255, 8),
-            );
-        }
+        let dia = (104. * shrink.max(0.76)).round();
+        let avatar = Rect::from_center_size(pos2(area.center().x, cover.bottom()), Vec2::splat(dia));
+        let avatar_border = 5.0;
+        let avatar_inner_r = 18.0 - avatar_border;
         ui.painter()
-            .rect_filled(avatar, 20., Color32::from_rgb(5, 15, 29));
+            .rect_filled(avatar, 18., SURFACE);
         if let Some(tex) = &self.avatar {
             let draw = if self.avatar_is_skin { pixel_head } else { head };
-            draw(ui.painter(), tex, avatar.shrink(3.), 17.);
+            draw(ui.painter(), tex, avatar.shrink(avatar_border), avatar_inner_r);
         } else {
             icon(ui.painter(), art, 8, avatar.center(), dia * 0.43, MUTED);
         }
-        ring(ui.painter(), avatar, 20., 3.5, |p| {
-            let amount =
-                (((p.x - avatar.left()) + (p.y - avatar.top())) / (dia * 2.)).clamp(0., 1.);
-            if amount < 0.57 {
-                mix(CYAN, Color32::from_rgb(38, 183, 255), amount / 0.57)
-            } else {
-                mix(
-                    Color32::from_rgb(38, 183, 255),
-                    Color32::from_rgb(166, 64, 255),
-                    (amount - 0.57) / 0.43,
-                )
-            }
-        });
+        ring(ui.painter(), avatar, 18., avatar_border, |_| SURFACE);
+
         let account = self
             .data
             .accounts
             .iter()
             .find(|a| a.username == self.data.active);
-        let avatar_response = click(ui, avatar, "avatar-cover").on_hover_text("Cambiar avatar");
+        let avatar_response = click(ui, avatar, "avatar-cover");
         if account.is_some() && avatar_response.hovered() {
             ui.painter()
-                .rect_filled(avatar.shrink(3.), 17., Color32::from_black_alpha(125));
-            icon(ui.painter(), art, 7, avatar.center(), 26., INK);
+                .rect_filled(avatar.shrink(avatar_border), avatar_inner_r, rgba(10, 14, 26, 196));
+            icon(ui.painter(), art, 7, avatar.center() - vec2(0.0, 7.0), 21., CYAN);
+            label(
+                ui.painter(),
+                avatar.center() + vec2(0.0, 13.0),
+                Align2::CENTER_CENTER,
+                &t("Cambiar").to_uppercase(),
+                10.0,
+                true,
+                CYAN,
+            );
         }
         if account.is_some() && avatar_response.clicked() {
             self.dialog.avatar_menu = !self.dialog.avatar_menu;
+            self.dialog.account_dropdown = false;
         }
-        let display = account.map_or(
-            if self.loaded {
-                "Invitado"
-            } else {
-                "Cargando…"
+
+        let display = account.map_or_else(
+            || {
+                if self.loaded {
+                    t("Invitado").into_owned()
+                } else {
+                    t("Cargando…").into_owned()
+                }
             },
-            |a| a.label(),
+            |a| a.label().to_owned(),
         );
-        let name_y = avatar.bottom() + (27. * shrink).max(14.);
-        let handle_y = name_y + (24. * shrink).max(16.);
-        label(
+        let name_y = avatar.bottom() + 20.0 * shrink;
+        let handle_y = name_y + 22.0;
+        let name_rect = label(
             ui.painter(),
             pos2(area.center().x, name_y),
             Align2::CENTER_CENTER,
-            display,
+            &display,
             21.,
             true,
-            INK,
+            Color32::WHITE,
         );
-        if let Some(a) = account {
-            label(
-                ui.painter(),
-                pos2(area.center().x, handle_y),
-                Align2::CENTER_CENTER,
-                &format!("@{}", a.username),
-                13.5,
-                true,
-                Color32::from_rgb(37, 203, 255),
-            );
+        let sw_rect = Rect::from_min_size(pos2(name_rect.right() + 6.0, name_y - 12.0), vec2(24.0, 24.0));
+        let sw_resp = click(ui, sw_rect, "btn-switch-account-chev");
+        if sw_resp.hovered() {
+            ui.painter().rect_filled(sw_rect, 6.0, Color32::from_white_alpha(20));
+        }
+        let sc = sw_rect.center();
+        ui.painter().add(egui::Shape::line(
+            vec![sc + vec2(-4.2, -2.0), sc + vec2(0.0, 2.5), sc + vec2(4.2, -2.0)],
+            Stroke::new(1.8, if sw_resp.hovered() { CYAN } else { MUTED }),
+        ));
+        if sw_resp.clicked() {
+            self.dialog.account_dropdown = !self.dialog.account_dropdown;
+            self.dialog.avatar_menu = false;
+            self.dirty = true;
         }
 
-        let search_y = (handle_y - origin.y + 22. * shrink).max(cover_h + 86. * shrink);
-        let nav_h = 39.;
-        let nav_w = (w - if self.dialog.page.is_some() { 28. } else { 32. }).min(480.);
-        let in_detail = self.dialog.page.is_some();
-        let search_w = if in_detail {
-            (w * 0.43).min(270.)
-        } else {
-            nav_w
-        };
-        let search = rect(
-            origin,
-            if in_detail {
-                w - 16. - search_w
-            } else {
-                (w - search_w) * 0.5
-            },
-            search_y,
-            search_w,
-            nav_h,
+        let handle_str = account.map_or_else(
+            || "@invitado".to_owned(),
+            |a| format!("@{}", a.username.to_lowercase()),
         );
-        if let Some(page) = self.dialog.page {
-            let back = rect(origin, 14., search_y + 1., 102., 36.);
-            if click(ui, back, "settings-back")
-                .on_hover_text("Volver")
-                .clicked()
-            {
-                self.dialog.page = None;
-                self.dialog.result_focus = None;
-                self.dialog.search.clear();
-                self.dialog.account_add = false;
-                self.dirty = true;
-            }
-            let breadcrumb = ui.painter().with_clip_rect(rect(
-                origin,
-                14.,
-                search_y,
-                search.left() - origin.x - 24.,
-                nav_h,
-            ));
-            chevron(
-                &breadcrumb,
-                back.left_center() + vec2(17., 0.),
-                -1.,
-                11.,
-                CYAN,
-            );
-            label(
-                &breadcrumb,
-                pos2(back.left() + 36., back.center().y),
-                Align2::LEFT_CENTER,
-                &format!("Ajustes   /   {}", NAV[page].0),
-                14.,
-                true,
-                INK,
-            );
+        label(
+            ui.painter(),
+            pos2(area.center().x, handle_y),
+            Align2::CENTER_CENTER,
+            &handle_str,
+            13.5,
+            false,
+            Color32::from_rgb(56, 189, 248),
+        );
+
+        let search_top = handle_y - origin.y + 14.0;
+        let search_w = (w - 40.0).min(480.0);
+        let search = rect(origin, (w - search_w) * 0.5, search_top, search_w, 37.0);
+        for g in [6.0, 3.0] {
+            ui.painter().rect_filled(search.expand(g), 10.0 + g, rgba(0, 245, 212, 5));
         }
-        for i in [7., 4., 2.] {
-            ui.painter()
-                .rect_filled(search.expand(i), 10. + i, rgba(0, 211, 226, 4));
-        }
-        outline(
+        let field = rect(search.min, 36., 7., search.width() - 66., 23.);
+        let search_hint = t("Buscar en ajustes (RAM, Java, idioma, neón...)");
+        fill_only(
             ui.painter(),
             search,
             10.,
-            Color32::from_rgb(12, 18, 32),
-            Color32::from_rgb(3, 96, 106),
+            rgba(10, 15, 30, 232),
+            rgba(0, 245, 212, 96),
         );
-        icon(
-            ui.painter(),
-            art,
-            6,
-            pos2(search.left() + 20., search.center().y),
-            15.,
-            CYAN,
-        );
-        let field = rect(search.min, 36., 9., search.width() - 67., 23.);
+        crate::search_icon::draw(ui.painter(), pos2(search.left() + 19., search.center().y), 15., CYAN);
         let query = edit(
             ui,
             field,
             "settings-query",
             &mut self.dialog.search,
-            "Buscar en ajustes (RAM, Java, idioma, neón...)",
+            &search_hint,
             100,
             Align::Min,
         );
@@ -1233,21 +1524,112 @@ impl Profile {
             self.dialog.result_position = 0;
             self.dirty = true;
         }
-        let clear = rect(search.right_top(), -36., 4., 28., 31.);
-        if click(ui, clear, "clear-settings-search")
-            .on_hover_text("Limpiar búsqueda")
-            .clicked()
-        {
-            self.dialog.search.clear();
-            query.request_focus();
-            self.dirty = true;
+        if !self.dialog.search.is_empty() {
+            let clear = rect(search.right_top(), -32., 4., 26., 29.);
+            let clr_r = click(ui, clear, "clear-settings-search");
+            cross(
+                ui.painter(),
+                clear.center(),
+                8.,
+                1.4,
+                if clr_r.hovered() { Color32::from_rgb(248, 113, 113) } else { PLACEHOLDER },
+            );
+            if clr_r.clicked() {
+                self.dialog.search.clear();
+                query.request_focus();
+                self.dirty = true;
+            }
         }
-        cross(ui.painter(), clear.center(), 8., 1., PLACEHOLDER);
 
-        let body_y = search.bottom() + 18.;
+        let mut body_y = search.bottom() + 10.0;
+        let query_str = self.dialog.search.trim().to_owned();
+        if query_str.is_empty()
+            && let Some(page) = self.dialog.page
+        {
+            let nav_bar = Rect::from_min_size(pos2(area.left() + 14.0, body_y), vec2(w - 28.0, 32.0));
+            let back_hit = Rect::from_min_size(nav_bar.min, vec2(22.0, 26.0));
+            let back_r = click(ui, back_hit, "settings-bc-back");
+            let bc_center = back_hit.center() + if back_r.hovered() { vec2(-1.5, 0.0) } else { Vec2::ZERO };
+            ui.painter().add(egui::Shape::line(
+                vec![bc_center + vec2(3.0, -5.2), bc_center + vec2(-2.5, 0.0), bc_center + vec2(3.0, 5.2)],
+                Stroke::new(2.1, Color32::WHITE),
+            ));
+            if back_r.clicked() {
+                if self.dialog.appearance_sec.is_some() {
+                    self.dialog.appearance_sec = None;
+                } else {
+                    self.dialog.page = None;
+                    self.dialog.account_add = false;
+                }
+                self.dialog.result_focus = None;
+                self.dirty = true;
+            }
+
+            let mut bx = back_hit.right() + 4.0;
+            let by = back_hit.center().y;
+            let root_txt = t("Ajustes");
+            let rg = ui.painter().layout_no_wrap(root_txt.clone().into_owned(), font(15.0, false), Color32::WHITE);
+            let root_hit = Rect::from_min_size(pos2(bx, by - 11.0), vec2(rg.size().x + 4.0, 22.0));
+            let root_resp = click(ui, root_hit, "settings-bc-root");
+            label(
+                ui.painter(),
+                pos2(bx, by),
+                Align2::LEFT_CENTER,
+                &root_txt,
+                15.0,
+                false,
+                Color32::from_white_alpha(if root_resp.hovered() { 255 } else { 230 }),
+            );
+            if root_resp.hovered() {
+                ui.painter().hline(bx..=bx + rg.size().x, by + 9.0, Stroke::new(1.0, Color32::WHITE));
+            }
+            if root_resp.clicked() {
+                self.dialog.page = None;
+                self.dialog.appearance_sec = None;
+                self.dialog.result_focus = None;
+                self.dialog.account_add = false;
+                self.dirty = true;
+            }
+            bx += rg.size().x + 7.0;
+            let sep1 = label(ui.painter(), pos2(bx, by), Align2::LEFT_CENTER, "\\", 15.0, true, Color32::WHITE);
+            bx = sep1.right() + 7.0;
+
+            let panel_txt = t(NAV[page].0);
+            if let Some(sec) = self.dialog.appearance_sec {
+                let pg = ui.painter().layout_no_wrap(panel_txt.clone().into_owned(), font(15.0, false), Color32::WHITE);
+                let p_hit = Rect::from_min_size(pos2(bx, by - 11.0), vec2(pg.size().x + 4.0, 22.0));
+                let p_resp = click(ui, p_hit, "settings-bc-panel");
+                label(
+                    ui.painter(),
+                    pos2(bx, by),
+                    Align2::LEFT_CENTER,
+                    &panel_txt,
+                    15.0,
+                    false,
+                    Color32::from_white_alpha(if p_resp.hovered() { 255 } else { 230 }),
+                );
+                if p_resp.hovered() {
+                    ui.painter().hline(bx..=bx + pg.size().x, by + 9.0, Stroke::new(1.0, Color32::WHITE));
+                }
+                if p_resp.clicked() {
+                    self.dialog.appearance_sec = None;
+                    self.dialog.result_focus = None;
+                    self.dirty = true;
+                }
+                bx += pg.size().x + 7.0;
+                let sep2 = label(ui.painter(), pos2(bx, by), Align2::LEFT_CENTER, "\\", 15.0, true, Color32::WHITE);
+                bx = sep2.right() + 7.0;
+                label(ui.painter(), pos2(bx, by), Align2::LEFT_CENTER, &t(sec.title()), 15.0, true, Color32::WHITE);
+            } else {
+                label(ui.painter(), pos2(bx, by), Align2::LEFT_CENTER, &panel_txt, 15.0, true, Color32::WHITE);
+            }
+
+            body_y = nav_bar.bottom() + 10.0;
+        }
+
         let body = Rect::from_min_max(
             pos2(area.left() + 14., body_y.min(area.bottom() - 12.)),
-            area.right_bottom() - vec2(14., 2.),
+            area.right_bottom() - vec2(14., 8.),
         );
         let submit = query.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
         if query.has_focus() {
@@ -1260,92 +1642,121 @@ impl Profile {
                 self.dirty = true;
             }
         }
-        let query = self.dialog.search.trim().to_owned();
         let page = self.dialog.page;
+        let sub = self.dialog.appearance_sec;
         inside(ui, body, "settings-body", |ui| {
             egui::ScrollArea::vertical()
                 .id_salt((
                     self.dialog.generation,
                     page,
-                    !query.is_empty(),
+                    sub.map(|s| s as u8),
+                    !query_str.is_empty(),
                     self.crop_edit.is_some(),
                 ))
                 .auto_shrink([false, false])
+                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
                 .max_height(body.height())
                 .show(ui, |ui| {
                     ui.set_max_width(body.width());
                     ui.spacing_mut().item_spacing.y = 4.;
-                    ui.add_space(4.);
+                    ui.add_space(2.);
                     if self.crop_edit.is_some() {
                         self.crop_controls(ui, cmd);
-                    } else if query.is_empty() && page.is_some() {
-                        self.settings_detail(ui, page.unwrap(), dim, cmd);
-                    } else if !query.is_empty() {
-                        self.search_ui(ui, &query, submit);
+                    } else if query_str.is_empty() && page.is_some() {
+                        self.settings_detail(ui, page.unwrap(), border_phase, cmd);
+                    } else if !query_str.is_empty() {
+                        self.search_ui(ui, &query_str, submit);
                     } else {
                         for (index, (title, desc, _)) in NAV.iter().enumerate() {
-                            let (row, response) = ui.allocate_exact_size(
-                                vec2(ui.available_width(), 68.),
+                            let (row_base, response) = ui.allocate_exact_size(
+                                vec2(ui.available_width(), 66.),
                                 Sense::click(),
                             );
-                            let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
-                            if response.hovered() || response.has_focus() {
-                                outline(
+                            let hot = response.hovered() || response.has_focus();
+                            let raw_t = ui.ctx().animate_bool_with_time(
+                                response.id.with("nav-hover"),
+                                hot,
+                                if self.reduced_motion { 0.0 } else { 0.20 },
+                            );
+                            let t_hover = raw_t * raw_t * (3.0 - 2.0 * raw_t);
+                            let shift = 4.0 * t_hover;
+                            let row = row_base.translate(vec2(shift, 0.0));
+                            if t_hover > 0.01 {
+                                fill_only(
                                     ui.painter(),
-                                    row,
+                                    row_base,
                                     12.,
-                                    Color32::from_rgb(16, 17, 38),
-                                    rgba(109, 113, 218, 56),
+                                    Color32::from_white_alpha((11.0 * t_hover).round() as u8),
+                                    rgba(0, 245, 212, (64.0 * t_hover).round() as u8),
                                 );
                             }
-                            let badge = rect(row.min, 14., 13., 42., 42.);
-                            outline(ui.painter(), badge, 12., ROW, Color32::from_rgb(35, 35, 54));
+                            let badge = rect(row.min, 14., 12., 42., 42.);
+                            if t_hover > 0.01 {
+                                ui.painter().rect_filled(
+                                    badge.expand(3.0),
+                                    14.,
+                                    rgba(0, 245, 212, (16.0 * t_hover).round() as u8),
+                                );
+                            }
+                            fill_only(
+                                ui.painter(),
+                                badge,
+                                11.,
+                                mix_rgba(Color32::from_white_alpha(10), rgba(0, 245, 212, 32), t_hover),
+                                mix_rgba(Color32::from_white_alpha(21), rgba(0, 245, 212, 115), t_hover),
+                            );
                             icon(
                                 ui.painter(),
                                 self.art.as_ref().unwrap(),
                                 index,
                                 badge.center(),
                                 20.,
-                                MUTED,
+                                mix(MUTED, CYAN, t_hover),
                             );
+                            let right_reserve = if index == 4 && row_base.width() > 380. { 116. } else { 34. };
                             let content = ui.painter().with_clip_rect(Rect::from_min_max(
                                 row.min + vec2(70., 0.),
-                                row.max - vec2(32., 0.),
+                                row_base.max - vec2(right_reserve, 0.),
                             ));
-                            let at = row.min + vec2(70., 24.);
-                            label(&content, at, Align2::LEFT_CENTER, title, 14.5, true, INK);
+                            let at = row.min + vec2(70., 23.);
+                            label(&content, at, Align2::LEFT_CENTER, &t(title), 14.5, true, INK);
                             label(
                                 &content,
-                                at + vec2(0., 18.),
+                                at + vec2(0., 19.),
                                 Align2::LEFT_CENTER,
-                                desc,
-                                12.5,
+                                &t(desc),
+                                12.0,
                                 false,
                                 MUTED,
                             );
-                            if index == 4 && row.width() > 380. {
-                                let chip = rect(row.right_top(), -107., 22., 78., 24.);
-                                outline(ui.painter(), chip, 7., FIELD, FIELD_EDGE);
+                            if index == 4 && row_base.width() > 380. {
+                                let chip = rect(row_base.right_top(), -108., 21., 76., 24.);
+                                fill_only(ui.painter(), chip, 12., rgba(0, 245, 212, 30), rgba(0, 245, 212, 92));
                                 label(
                                     ui.painter(),
                                     chip.center(),
                                     Align2::CENTER_CENTER,
-                                    "Español",
+                                    self.ui_settings.language.pill_label(),
                                     11.,
                                     true,
-                                    INK,
+                                    CYAN,
                                 );
                             }
                             chevron(
                                 ui.painter(),
-                                pos2(row.right() - 19., row.center().y),
+                                pos2(row_base.right() - 19. + shift, row_base.center().y),
                                 1.,
                                 8.,
-                                PLACEHOLDER,
+                                mix(PLACEHOLDER, CYAN, t_hover),
                             );
                             if response.clicked() {
                                 self.dialog.page = Some(index);
+                                self.dialog.appearance_sec = None;
                                 self.dialog.result_focus = None;
+                                if index == 5 {
+                                    self.dialog.laika_started = Some(Instant::now());
+                                    self.dialog.laika_skipped = false;
+                                }
                                 self.dirty = true;
                             }
                         }
@@ -1355,30 +1766,127 @@ impl Profile {
                     }
                 });
         });
+
         if self.dialog.avatar_menu {
             let menu = rect(
                 origin,
                 (w * 0.5 + dia * 0.5 - 8.).min(w - 182.),
                 cover_h + 10.,
-                164.,
+                168.,
                 78.,
             );
-            shadow(ui.painter(), menu, 10., 12);
-            outline(ui.painter(), menu, 10., SURFACE, FIELD_EDGE);
-            cmd.avatar |= button(
-                ui,
-                rect(menu.min, 6., 5., 152., 31.),
-                "Cambiar avatar",
-                false,
-            );
-            cmd.avatar_clear |= button(
-                ui,
-                rect(menu.min, 6., 41., 152., 31.),
-                "Restaurar avatar",
-                false,
-            );
+            shadow(ui.painter(), menu, 10., 14);
+            fill_only(ui.painter(), menu, 10., SURFACE, FIELD_EDGE);
+            cmd.avatar |= button(ui, rect(menu.min, 6., 5., 156., 31.), "Cambiar avatar", false);
+            cmd.avatar_clear |= button(ui, rect(menu.min, 6., 41., 156., 31.), "Restaurar avatar", false);
             if cmd.avatar || cmd.avatar_clear {
                 self.dialog.avatar_menu = false;
+                self.dirty = true;
+            }
+        }
+
+        if self.dialog.account_dropdown {
+            self.account_dropdown_ui(ui, pos2(area.center().x, handle_y + 12.0), cmd);
+        }
+    }
+
+    fn account_dropdown_ui(&mut self, ui: &mut Ui, anchor_top: Pos2, cmd: &mut Actions) {
+        let count = self.data.accounts.len().max(1);
+        let list_h = (count as f32 * 36.0).min(180.0);
+        let total_h = 28.0 + list_h + 12.0 + 34.0 + if self.data.active.is_empty() { 0.0 } else { 34.0 } + 12.0;
+        let pop = Rect::from_min_size(pos2(anchor_top.x - 135.0, anchor_top.y), vec2(270.0, total_h));
+        shadow(ui.painter(), pop, 12.0, 20);
+        fill_only(ui.painter(), pop, 12.0, Color32::from_rgb(13, 20, 42), rgba(0, 245, 212, 95));
+        label(
+            ui.painter(),
+            pop.min + vec2(14.0, 14.0),
+            Align2::LEFT_CENTER,
+            &t("CUENTAS").to_uppercase(),
+            10.5,
+            true,
+            PLACEHOLDER,
+        );
+        let list_box = Rect::from_min_size(pop.min + vec2(8.0, 26.0), vec2(254.0, list_h));
+        let accounts_snapshot = self.data.accounts.clone();
+        inside(ui, list_box, "acct-drop-list", |ui| {
+            egui::ScrollArea::vertical()
+                .id_salt("acct-drop-scroll")
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    if accounts_snapshot.is_empty() {
+                        ui.label(text(&t("No hay otras cuentas registradas"), 11.5, false, MUTED));
+                    }
+                    for acc in &accounts_snapshot {
+                        let is_cur = acc.username.eq_ignore_ascii_case(&self.data.active);
+                        let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::hover());
+                        let del_r = Rect::from_center_size(pos2(row.right() - 16.0, row.center().y), Vec2::splat(22.0));
+                        let sel_r = Rect::from_min_max(row.min, pos2(del_r.left() - 2.0, row.bottom()));
+                        let sel_resp = click(ui, sel_r, ("acct-sel", &acc.username));
+                        let del_resp = click(ui, del_r, ("acct-del", &acc.username));
+                        if is_cur || sel_resp.hovered() {
+                            fill_only(
+                                ui.painter(),
+                                row,
+                                8.0,
+                                rgba(0, 245, 212, if is_cur { 36 } else { 24 }),
+                                rgba(0, 245, 212, if is_cur { 125 } else { 76 }),
+                            );
+                        }
+                        label(
+                            &ui.painter().with_clip_rect(sel_r.with_max_x(sel_r.right() - if is_cur { 58.0 } else { 6.0 })),
+                            row.left_center() + vec2(10.0, 0.0),
+                            Align2::LEFT_CENTER,
+                            acc.label(),
+                            13.0,
+                            is_cur,
+                            if is_cur || sel_resp.hovered() { CYAN } else { INK },
+                        );
+                        if is_cur {
+                            label(ui.painter(), pos2(del_r.left() - 6.0, row.center().y), Align2::RIGHT_CENTER, &t("● Activo"), 10.0, true, CYAN);
+                        }
+                        cross(
+                            ui.painter(),
+                            del_r.center(),
+                            7.5,
+                            1.4,
+                            if del_resp.hovered() { Color32::from_rgb(248, 113, 113) } else { PLACEHOLDER },
+                        );
+                        if sel_resp.clicked() && !is_cur {
+                            cmd.select_account = Some(acc.username.clone());
+                            self.dialog.account_dropdown = false;
+                            self.dirty = true;
+                        }
+                        if del_resp.clicked() {
+                            cmd.delete_account = Some(acc.username.clone());
+                            self.dialog.account_dropdown = false;
+                            self.dirty = true;
+                        }
+                    }
+                });
+        });
+        let div_y = list_box.bottom() + 6.0;
+        let add_btn = Rect::from_min_size(pos2(pop.left() + 8.0, div_y + 6.0), vec2(254.0, 30.0));
+        if button(ui, add_btn, "+ Agregar otra cuenta", false) {
+            self.dialog.page = Some(0);
+            self.dialog.appearance_sec = None;
+            self.dialog.account_add = true;
+            self.dialog.account_dropdown = false;
+            self.dirty = true;
+        }
+        if !self.data.active.is_empty() {
+            let out_btn = Rect::from_min_size(pos2(pop.left() + 8.0, add_btn.bottom() + 4.0), vec2(254.0, 30.0));
+            let or = click(ui, out_btn, "drop-logout");
+            fill_only(
+                ui.painter(),
+                out_btn,
+                8.0,
+                if or.hovered() { rgba(239, 68, 68, 52) } else { Color32::TRANSPARENT },
+                if or.hovered() { rgba(239, 68, 68, 120) } else { Color32::TRANSPARENT },
+            );
+            label(ui.painter(), out_btn.center(), Align2::CENTER_CENTER, &t("Cerrar sesión"), 12.5, true, Color32::from_rgb(248, 113, 113));
+            if or.clicked() {
+                cmd.sign_out = true;
+                self.dialog.account_dropdown = false;
                 self.dirty = true;
             }
         }
@@ -1388,7 +1896,7 @@ impl Profile {
         let found = results(query);
         if found.is_empty() {
             ui.label(text(
-                "No encontramos ajustes para esta búsqueda.",
+                &t("No encontramos ajustes para esta búsqueda."),
                 14.,
                 false,
                 MUTED,
@@ -1401,30 +1909,64 @@ impl Profile {
         for (idx, item) in found.into_iter().enumerate() {
             let (area, response) =
                 ui.allocate_exact_size(vec2(ui.available_width(), 51.), Sense::click());
-            let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
-            if response.hovered() || idx == active {
-                outline(ui.painter(), area, 9., ROW, Color32::from_rgb(40, 38, 77));
+            let hot = response.hovered() || idx == active;
+            let raw_t = ui.ctx().animate_bool_with_time(
+                response.id.with("search-hover"),
+                hot,
+                if self.reduced_motion { 0.0 } else { 0.16 },
+            );
+            let t_hover = raw_t * raw_t * (3.0 - 2.0 * raw_t);
+            let shift = 3.0 * t_hover;
+            if t_hover > 0.01 {
+                fill_only(
+                    ui.painter(),
+                    area,
+                    9.,
+                    Color32::from_rgba_premultiplied(
+                        (ROW.r() as f32 * t_hover).round() as u8,
+                        (ROW.g() as f32 * t_hover).round() as u8,
+                        (ROW.b() as f32 * t_hover).round() as u8,
+                        (ROW.a() as f32 * t_hover).round() as u8,
+                    ),
+                    Color32::from_rgba_premultiplied(
+                        (40.0 * t_hover).round() as u8,
+                        (38.0 * t_hover).round() as u8,
+                        (77.0 * t_hover).round() as u8,
+                        (255.0 * t_hover).round() as u8,
+                    ),
+                );
             }
             let p = ui.painter_at(area.shrink2(vec2(8., 0.)));
             label(
                 &p,
-                area.min + vec2(13., 15.),
+                area.min + vec2(13. + shift, 15.),
                 Align2::LEFT_CENTER,
-                item.title,
+                &t(item.title),
                 14.,
                 true,
                 INK,
             );
+            let sub_lbl = if let Some(sec) = item.sub_sec {
+                format!("{} \\ {}", t(NAV[item.page].0), t(sec.title()))
+            } else {
+                t(NAV[item.page].0).into_owned()
+            };
             label(
                 &p,
-                area.min + vec2(13., 34.),
+                area.min + vec2(13. + shift, 34.),
                 Align2::LEFT_CENTER,
-                NAV[item.page].0,
+                &sub_lbl,
                 12.,
                 false,
                 MUTED,
             );
-            chevron(&p, area.right_center() - vec2(12., 0.), 1., 8., MUTED);
+            chevron(
+                &p,
+                area.right_center() - vec2(12. - shift, 0.),
+                1.,
+                8.,
+                mix(MUTED, CYAN, t_hover),
+            );
             if response.clicked() {
                 picked = Some(item);
             }
@@ -1438,6 +1980,11 @@ impl Profile {
         }
         if let Some(item) = picked {
             self.dialog.page = Some(item.page);
+            self.dialog.appearance_sec = item.sub_sec;
+            if item.page == 5 {
+                self.dialog.laika_started = Some(Instant::now());
+                self.dialog.laika_skipped = false;
+            }
             self.dialog.search.clear();
             self.dialog.result_focus = Some(item.key);
             if item.key == "avatar" {
@@ -1451,47 +1998,100 @@ impl Profile {
         let Some(crop) = &mut self.crop_edit else {
             return;
         };
-        ui.label(text("Ajustar encuadre", 15., true, INK));
+        ui.spacing_mut().item_spacing.y = 10.0;
+        ui.label(text(&t("AJUSTAR ENCUADRE DE PORTADA"), 14.5, true, CYAN));
         ui.label(text(
-            "Arrastra la portada para moverla. Usa la rueda para acercar o alejar.",
-            13.,
+            &t("Arrastra con el ratón para reposicionar y desliza el zoom para encuadrar la imagen antes de aplicarla."),
+            12.0,
             false,
             MUTED,
         ));
-        ui.horizontal_wrapped(|ui| {
-            ui.add(egui::Slider::new(&mut crop.pos_x, 0. ..=100.).text("Horizontal"));
-            ui.add(egui::Slider::new(&mut crop.pos_y, 0. ..=100.).text("Vertical"));
-            ui.add(
-                egui::Slider::new(&mut crop.zoom, 1. ..=12.)
-                    .text("Zoom")
-                    .logarithmic(true),
-            );
-        });
-        if matches!(self.data.cover, Some(Cover::Video(_))) {
+
+        let panel = egui::Frame::NONE
+            .fill(rgba(15, 22, 42, 185))
+            .stroke(Stroke::new(1.0, Color32::from_white_alpha(22)))
+            .corner_radius(egui::CornerRadius::same(12))
+            .inner_margin(egui::Margin::symmetric(14, 12));
+        panel.show(ui, |ui| {
+            ui.set_width((ui.available_width() - 2.0).max(120.0));
             ui.horizontal(|ui| {
-                ui.label("Inicio (s)");
-                ui.add(
-                    egui::DragValue::new(&mut crop.start_time)
-                        .range(0. ..=86400.)
-                        .speed(0.1),
-                );
-                ui.label("Duración (s)");
-                ui.add(
-                    egui::DragValue::new(&mut crop.duration)
-                        .range(0.1..=86400.)
-                        .speed(0.1),
-                );
+                ui.label(text(&t("Zoom"), 12.5, true, INK));
+                let out_r = ui.allocate_space(vec2(28.0, 28.0)).1;
+                if button(ui, out_r, "−", false) {
+                    crop.zoom = (crop.zoom - 0.20).clamp(1.0, 6.0);
+                    self.dirty = true;
+                }
+                let mut z_pct = (crop.zoom * 100.0).round() as i32;
+                if ui
+                    .add(egui::Slider::new(&mut z_pct, 100..=300).show_value(false))
+                    .changed()
+                {
+                    crop.zoom = (z_pct as f32 / 100.0).clamp(1.0, 6.0);
+                    self.dirty = true;
+                }
+                let in_r = ui.allocate_space(vec2(28.0, 28.0)).1;
+                if button(ui, in_r, "+", false) {
+                    crop.zoom = (crop.zoom + 0.20).clamp(1.0, 6.0);
+                    self.dirty = true;
+                }
+                ui.label(text(&format!("{}%", (crop.zoom * 100.0).round() as i32), 12.0, true, CYAN));
             });
-        }
+
+            if matches!(self.data.cover, Some(Cover::Video(_))) {
+                ui.horizontal(|ui| {
+                    ui.label(text("Inicio (s)", 12.0, false, MUTED));
+                    ui.add(egui::DragValue::new(&mut crop.start_time).range(0. ..=86400.).speed(0.1));
+                    ui.label(text("Duración (s)", 12.0, false, MUTED));
+                    ui.add(egui::DragValue::new(&mut crop.duration).range(0.1..=86400.).speed(0.1));
+                });
+            }
+
+            ui.horizontal_wrapped(|ui| {
+                let r1 = ui.allocate_space(vec2(96.0, 30.0)).1;
+                if button(ui, r1, "Centrar", false) {
+                    crop.pos_x = 50.0;
+                    crop.pos_y = 50.0;
+                    self.dirty = true;
+                }
+                let r2 = ui.allocate_space(vec2(168.0, 30.0)).1;
+                cmd.cover |= button(ui, r2, "Seleccionar otra imagen", false);
+                let r3 = ui.allocate_space(vec2(124.0, 30.0)).1;
+                let del = click(ui, r3, "btn-cover-remove");
+                fill_only(
+                    ui.painter(),
+                    r3,
+                    7.0,
+                    if del.hovered() { rgba(239, 68, 68, 48) } else { Color32::from_white_alpha(12) },
+                    if del.hovered() { rgba(239, 68, 68, 110) } else { Color32::from_white_alpha(25) },
+                );
+                label(
+                    ui.painter(),
+                    r3.center(),
+                    Align2::CENTER_CENTER,
+                    &t("Quitar portada"),
+                    11.5,
+                    true,
+                    if del.hovered() { Color32::from_rgb(248, 113, 113) } else { MUTED },
+                );
+                cmd.cover_clear |= del.clicked();
+            });
+        });
+
         ui.horizontal(|ui| {
-            let r = ui.allocate_space(vec2(156., 35.)).1;
-            cmd.crop_done |= button(ui, r, "Guardar encuadre", true);
-            let r = ui.allocate_space(vec2(91., 35.)).1;
+            let r = ui.allocate_space(vec2(102., 36.)).1;
             cmd.crop_cancel |= button(ui, r, "Cancelar", false);
+            let r = ui.allocate_space(vec2(204., 36.)).1;
+            cmd.crop_done |= button(ui, r, "Guardar y Aplicar Portada", true);
         });
     }
 
-    fn settings_detail(&mut self, ui: &mut Ui, page: usize, dim: f32, cmd: &mut Actions) {
+    fn settings_detail(
+        &mut self,
+        ui: &mut Ui,
+        page: usize,
+        border_phase: f32,
+        cmd: &mut Actions,
+    ) {
         ui.spacing_mut().item_spacing.y = 8.;
         match page {
             0 => {
@@ -1523,9 +2123,16 @@ impl Profile {
                         area,
                         "display-name",
                         &mut edit.display_name,
-                        "Apodo",
+                        &t("Apodo"),
                         35,
                     );
+                    ui.label(text(
+                        &t("Tu nombre visible en la interfaz del lanzador y en la cabecera."),
+                        11.5,
+                        false,
+                        PLACEHOLDER,
+                    ));
+
                     setting_anchor(
                         ui,
                         &mut self.dialog.result_focus,
@@ -1545,11 +2152,12 @@ impl Profile {
                         INK,
                     );
                     ui.label(text(
-                        "Tu identificador en Minecraft y Amigos.",
-                        12.,
+                        &t("Tu identificador de jugador (@handle) para servidores y amigos."),
+                        11.5,
                         false,
-                        MUTED,
+                        PLACEHOLDER,
                     ));
+
                     setting_anchor(
                         ui,
                         &mut self.dialog.result_focus,
@@ -1557,38 +2165,66 @@ impl Profile {
                         "Frase de Estado (Bocadillo de perfil)",
                         13.,
                     );
-                    let area = ui.allocate_space(vec2(ui.available_width(), 62.)).1;
+                    let area = ui.allocate_space(vec2(ui.available_width(), 64.)).1;
                     skin_input_frame(ui, area, FIELD_EDGE);
                     let quote = ui.place(
                         area.shrink(6.),
                         egui::TextEdit::multiline(&mut edit.status_quote)
                             .id_salt("status-quote")
-                            .hint_text("Escribe tu frase de estado…")
+                            .hint_text(t("Escribe tu frase de estado..."))
                             .font(font(14., false))
                             .frame(egui::Frame::NONE)
                             .char_limit(120)
                             .desired_rows(2)
                             .desired_width(area.width() - 12.),
                     );
+                    ui.label(text(
+                        &t("Aparece en el bocadillo de pensamiento sobre tu avatar."),
+                        11.5,
+                        false,
+                        PLACEHOLDER,
+                    ));
+
                     let changed = (edit.display_name != a.display_name)
                         || (edit.status_quote != a.status_quote);
                     if changed {
-                        let save = ui.allocate_space(vec2(140., 34.)).1;
+                        let save = ui.allocate_space(vec2(146., 35.)).1;
                         cmd.identity_save |= button(ui, save, "Guardar perfil", true)
                             || (name.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
                     } else if quote.changed() || name.changed() {
                         self.dirty = true;
                     }
                 }
+
+                ui.add_space(6.0);
+                ui.add_space(6.0);
+
                 ui.horizontal_wrapped(|ui| {
-                    let r = ui.allocate_space(vec2(156., 34.)).1;
+                    let r = ui.allocate_space(vec2(168., 34.)).1;
                     if button(ui, r, "+ Agregar otra cuenta", false) {
                         self.dialog.account_add = !self.dialog.account_add;
                         self.dirty = true;
                     }
                     if !self.data.active.is_empty() {
-                        let r = ui.allocate_space(vec2(121., 34.)).1;
-                        if button(ui, r, "Cerrar sesión", false) {
+                        let r = ui.allocate_space(vec2(130., 34.)).1;
+                        let lo = click(ui, r, "acct-logout-danger");
+                        fill_only(
+                            ui.painter(),
+                            r,
+                            8.0,
+                            if lo.hovered() { rgba(239, 68, 68, 64) } else { rgba(239, 68, 68, 38) },
+                            if lo.hovered() { rgba(239, 68, 68, 155) } else { rgba(239, 68, 68, 90) },
+                        );
+                        label(
+                            ui.painter(),
+                            r.center(),
+                            Align2::CENTER_CENTER,
+                            &t("Cerrar sesión"),
+                            13.0,
+                            true,
+                            if lo.hovered() { Color32::WHITE } else { Color32::from_rgb(252, 165, 165) },
+                        );
+                        if lo.clicked() {
                             self.remove_confirm = !self.remove_confirm;
                             self.dirty = true;
                         }
@@ -1596,15 +2232,15 @@ impl Profile {
                 });
                 if self.remove_confirm && !self.data.active.is_empty() {
                     ui.label(text(
-                        "¿Cerrar la sesión de esta cuenta en el launcher?",
+                        &t("¿Cerrar la sesión de esta cuenta en el launcher?"),
                         13.,
                         false,
                         MUTED,
                     ));
-                    let r = ui.allocate_space(vec2(128., 34.)).1;
+                    let r = ui.allocate_space(vec2(132., 34.)).1;
                     cmd.sign_out |= button(ui, r, "Cerrar sesión", true);
                 }
-                if self.dialog.account_add {
+                if self.dialog.account_add || self.data.active.is_empty() {
                     ui.horizontal(|ui| {
                         let area = ui
                             .allocate_space(vec2((ui.available_width() - 112.).max(92.), 36.))
@@ -1615,7 +2251,7 @@ impl Profile {
                             area,
                             "new-account",
                             &mut self.new_account,
-                            "Nombre de Minecraft",
+                            &t("Nombre de Minecraft"),
                             16,
                         );
                         let add = ui.allocate_space(vec2(100., 36.)).1;
@@ -1637,47 +2273,7 @@ impl Profile {
                 }
             }
             1 => self.instances_ui(ui, cmd),
-            2 => {
-                setting_anchor(
-                    ui,
-                    &mut self.dialog.result_focus,
-                    "wallpapers",
-                    "Wallpapers",
-                    14.,
-                );
-                ui.label(text(
-                    "Escoge el fondo que quieres usar en el launcher.",
-                    13.,
-                    false,
-                    MUTED,
-                ));
-                let r = ui.allocate_space(vec2(168., 36.)).1;
-                if button(ui, r, "Abrir Wallpapers", true) {
-                    cmd.app = Some(AppAction::Wallpapers);
-                }
-                let mut percent = (dim * 100.).round() as u8;
-                setting_anchor(
-                    ui,
-                    &mut self.dialog.result_focus,
-                    "dim",
-                    "Oscurecer el fondo",
-                    14.,
-                );
-                if ui
-                    .add(egui::Slider::new(&mut percent, 0..=95).suffix("%"))
-                    .changed()
-                {
-                    cmd.app = Some(AppAction::WallpaperDim(f32::from(percent) / 100.));
-                }
-                let r = ui.allocate_space(vec2(162., 36.)).1;
-                cmd.cover |=
-                    button(ui, r, "Cambiar portada", false) && self.loaded && !self.cover_importing;
-                if self.data.cover.is_some() {
-                    let r = ui.allocate_space(vec2(162., 36.)).1;
-                    scroll_to(ui, &mut self.dialog.result_focus, "crop", r);
-                    cmd.crop |= button(ui, r, "Ajustar encuadre", false);
-                }
-            }
+            2 => self.appearance_ui(ui, border_phase, cmd),
             3 => self.system_ui(ui),
             4 => {
                 setting_anchor(
@@ -1685,98 +2281,33 @@ impl Profile {
                     &mut self.dialog.result_focus,
                     "language",
                     "Idioma de la interfaz",
-                    14.,
+                    13.5,
                 );
-                ui.label(text("Español (Latinoamérica / España)", 14., false, INK));
+                let mut lang = self.ui_settings.language;
+                let prev = lang;
+                egui::ComboBox::from_id_salt("setting-launcher-language")
+                    .width(ui.available_width())
+                    .selected_text(match lang {
+                        Lang::Es => "Español (Latinoamérica / España)",
+                        Lang::En => "English (US)",
+                    })
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut lang, Lang::Es, "Español (Latinoamérica / España)");
+                        ui.selectable_value(&mut lang, Lang::En, "English (US)");
+                    });
+                if lang != prev {
+                    self.ui_settings.language = lang;
+                    self.save_ui_settings();
+                    self.dirty = true;
+                }
                 ui.label(text(
-                    "La traducción al inglés de la interfaz nativa todavía no está disponible.",
-                    13.,
+                    &t("Cambia el idioma de los menús, diálogos y notificaciones del lanzador."),
+                    12.0,
                     false,
                     MUTED,
                 ));
             }
             _ => {}
-        }
-    }
-
-    fn laika_ui(&mut self, ui: &Ui, area: Rect, cmd: &mut Actions) {
-        let art = self.art.as_ref().unwrap();
-        let p = ui.painter();
-        let center = area.center().x;
-        let factor = (area.height() / 660.).min(1.);
-        let y = |v| area.top() + v * factor;
-        let side = 178. * factor;
-        let portrait = Rect::from_center_size(pos2(center, y(214.)), Vec2::splat(side));
-        for n in (1..=15).rev() {
-            p.circle_filled(
-                portrait.center(),
-                (89. + n as f32 * 4.) * factor,
-                rgba(93, 49, 235, 7),
-            );
-        }
-        for i in 0..70i32 {
-            let x = ((i * 3889 + 7) % 8191) as f32 / 8191.;
-            let z = ((i * 5219 + 17) % 7559) as f32 / 7559.;
-            p.circle_filled(
-                area.min + area.size() * vec2(0.025 + 0.95 * x, 0.03 + 0.94 * z),
-                0.6 + (i % 5) as f32 * 0.19,
-                rgba(176, 179, 253, 70 + (i % 5) as u8 * 18),
-            );
-        }
-        head(p, &art.laika, portrait, side * 0.5);
-        let back = rect(area.min, 15., 14., 37., 36.);
-        chevron(p, back.center(), -1., 12., INK);
-        if click(ui, back, "laika-back")
-            .on_hover_text("Volver")
-            .clicked()
-        {
-            self.dialog.page = None;
-            self.dirty = true;
-        }
-        cmd.close |= close_x(ui, rect(area.right_top(), -52., 14., 36., 36.));
-        label(
-            p,
-            pos2(center, y(344.)),
-            Align2::CENTER_CENTER,
-            "E N  M E M O R I A  D E",
-            12.,
-            true,
-            MUTED,
-        );
-        label(
-            p,
-            pos2(center, y(399.)),
-            Align2::CENTER_CENTER,
-            "Laika",
-            68. * factor,
-            true,
-            Color32::from_rgb(208, 188, 255),
-        );
-        label(
-            p,
-            pos2(center, y(453.)),
-            Align2::CENTER_CENTER,
-            "Ika lleva su nombre.",
-            18. * factor,
-            false,
-            INK,
-        );
-        for (offset, line) in [
-            (509., "Todo este proyecto existe gracias a ella."),
-            (534., "Fue la mejor compañera que pude tener."),
-            (559., "Hoy es una estrella más en este cielo,"),
-            (584., "y cada vez que abres Ika, sigue brillando."),
-            (630., "Con amor, Faally"),
-        ] {
-            label(
-                p,
-                pos2(center, y(offset)),
-                Align2::CENTER_CENTER,
-                line,
-                15. * factor,
-                false,
-                MUTED,
-            );
         }
     }
 }
@@ -1898,7 +2429,7 @@ impl Profile {
                                 vec2(ui.available_width(), 120.),
                                 Sense::hover(),
                             );
-                            outline(ui.painter(), box_, 13., ROW, Color32::from_rgb(32, 31, 52));
+                            fill_only(ui.painter(), box_, 13., ROW, Color32::from_rgb(32, 31, 52));
                             icon(
                                 ui.painter(),
                                 art,
@@ -1956,7 +2487,7 @@ impl Profile {
                 ui.add(egui::Label::new(text("Escribe su nombre de jugador. Le llegará una notificación al instante.",13.,false,MUTED)).wrap());
                 ui.add_space(10.);
                 let card = ui.allocate_space(vec2(ui.available_width(),239.)).1;
-                outline(ui.painter(),card,16.,Color32::from_rgb(14,9,37),Color32::from_rgb(43,26,77));
+                fill_only(ui.painter(),card,16.,Color32::from_rgb(14,9,37),Color32::from_rgb(43,26,77));
                 let icon_box = Rect::from_center_size(pos2(card.center().x,card.top()+65.),Vec2::splat(84.));
                 ui.painter().rect_filled(icon_box,20.,Color32::from_rgb(22,18,48));
                 let target_key = self.friend_target.trim().to_ascii_lowercase();
@@ -2005,12 +2536,10 @@ impl Profile {
         });
         let response = ui
             .interact(check, ui.id().with("instance-autoaccept"), Sense::hover())
-            .on_hover_text(
-                "La recepción de instancias aún no está disponible en el launcher nativo.",
-            );
+            ;
         let _ = response;
         let mark = rect(check.min, 0., 5., 12., 12.);
-        outline(
+        fill_only(
             ui.painter(),
             mark,
             2.,
@@ -2050,7 +2579,7 @@ impl Profile {
             ui.painter()
                 .rect_filled(area.shrink(2.), 14., Color32::from_black_alpha(145));
             shadow(ui.painter(), r, 14., 16);
-            outline(ui.painter(), r, 14., SURFACE, FIELD_EDGE);
+            fill_only(ui.painter(), r, 14., SURFACE, FIELD_EDGE);
             label(
                 ui.painter(),
                 r.min + vec2(17., 22.),
@@ -2193,7 +2722,7 @@ impl Profile {
         );
         ui.horizontal(|ui| {
             let r = ui
-                .allocate_space(vec2((ui.available_width() - 174.).max(95.), 36.))
+                .allocate_space(vec2((ui.available_width() - 178.).max(95.), 36.))
                 .1;
             skin_input_frame(ui, r, FIELD_EDGE);
             label(
@@ -2201,20 +2730,42 @@ impl Profile {
                 r.left_center() + vec2(10., 0.),
                 Align2::LEFT_CENTER,
                 &path.to_string_lossy(),
-                14.,
+                13.5,
                 false,
                 INK,
             );
-            let apply = ui.allocate_space(vec2(90., 36.)).1;
-            cmd.browse_instances |= button(ui, apply, "Explorar…", false);
-            let open = ui.allocate_space(vec2(70., 36.)).1;
-            if button(ui, open, "Abrir", true) {
+            let apply = ui.allocate_space(vec2(92., 36.)).1;
+            cmd.browse_instances |= button(ui, apply, "Explorar...", false);
+            let open = ui.allocate_space(vec2(72., 36.)).1;
+            let op_r = click(ui, open, "btn-open-inst-root");
+            fill_only(
+                ui.painter(),
+                open,
+                8.0,
+                if op_r.hovered() { rgba(0, 245, 212, 58) } else { rgba(0, 245, 212, 28) },
+                if op_r.hovered() { CYAN } else { rgba(0, 245, 212, 110) },
+            );
+            label(
+                ui.painter(),
+                open.center(),
+                Align2::CENTER_CENTER,
+                &t("Abrir"),
+                13.5,
+                true,
+                if op_r.hovered() { Color32::WHITE } else { CYAN },
+            );
+            if op_r.clicked() {
                 let wide = windows::core::HSTRING::from(path.as_os_str());
                 crate::dock::open_url(windows::core::PCWSTR(wide.as_ptr()));
             }
         });
-        ui.label(text("Ubicación de las instancias de Ika. El launcher también detecta las de Prism y otros lanzadores.",12.,false,MUTED));
-        ui.add_space(8.);
+        ui.label(text(
+            &t("Ubicación donde se almacenan las instancias, recursos y configuraciones."),
+            12.,
+            false,
+            MUTED,
+        ));
+        ui.add_space(10.);
         setting_anchor(
             ui,
             &mut self.dialog.result_focus,
@@ -2222,69 +2773,59 @@ impl Profile {
             "Al iniciar el juego",
             13.,
         );
-        let mut mode = game_window_mode();
-        let old = mode;
+        let mut action = self.ui_settings.close_action;
+        let old = action;
         egui::ComboBox::from_id_salt("launch-window-action")
             .width(ui.available_width())
-            .selected_text(if mode == 1 {
-                "Ocultar launcher mientras juega"
-            } else {
-                "Mantener launcher abierto"
-            })
+            .selected_text(t(action.label()).into_owned())
             .show_ui(ui, |ui| {
-                ui.selectable_value(&mut mode, 0, "Mantener launcher abierto");
-                ui.selectable_value(&mut mode, 1, "Ocultar launcher mientras juega");
+                for cand in [CloseAction::Keep, CloseAction::Hide, CloseAction::Close] {
+                    ui.selectable_value(&mut action, cand, t(cand.label()).into_owned());
+                }
             });
-        if mode != old {
-            self.profile_error =
-                storage::save_native("game-window.txt", if mode == 1 { b"hide" } else { b"keep" })
-                    .err();
-            if self.profile_error.is_none() {
-                cmd.app = Some(AppAction::GameWindow(mode == 1));
-            }
+        if action != old {
+            self.ui_settings.close_action = action;
+            self.save_ui_settings();
+            cmd.app = Some(AppAction::GameWindow(action));
             self.dirty = true;
         }
         ui.label(text(
-            "Acción que realiza el launcher al ejecutar Minecraft.",
+            &t("Acción que realiza el launcher al ejecutar Minecraft."),
             12.,
             false,
             MUTED,
         ));
     }
+
     fn system_ui(&mut self, ui: &mut Ui) {
         let state = self.system_autostart.get_or_insert_with(autostart_state);
         let width = ui.available_width();
-        let r = ui.allocate_space(vec2(width, 75.)).1;
+        let r = ui.allocate_space(vec2(width, 68.)).1;
         scroll_to(ui, &mut self.dialog.result_focus, "autostart", r);
-        outline(ui.painter(), r, 11., ROW, FIELD_EDGE);
+        fill_only(ui.painter(), r, 10., Color32::from_white_alpha(8), Color32::from_white_alpha(20));
         label(
             &ui.painter_at(r.shrink2(vec2(13., 0.))),
-            r.min + vec2(14., 15.),
+            r.min + vec2(14., 13.),
             Align2::LEFT_TOP,
-            "Abrir Ika automáticamente al arrancar el ordenador",
-            14.,
+            &t("Abrir Ika automáticamente al arrancar el ordenador"),
+            13.5,
             true,
             INK,
         );
         label(
             &ui.painter_at(r.shrink2(vec2(13., 0.))),
-            r.min + vec2(14., 40.),
+            r.min + vec2(14., 36.),
             Align2::LEFT_TOP,
-            "Ika se abre solo cuando inicias sesión en Windows.",
-            12.,
+            &t("Ika se abre solo cuando inicias sesión en Windows."),
+            11.5,
             false,
             MUTED,
         );
         match state {
             Ok(on) => {
                 let mut want = *on;
-                if ui
-                    .put(
-                        rect(r.right_top(), -37., 24., 25., 25.),
-                        egui::Checkbox::without_text(&mut want),
-                    )
-                    .changed()
-                {
+                let cb = Rect::from_center_size(pos2(r.right() - 24., r.center().y), Vec2::splat(20.));
+                if cyber_checkbox(ui, cb, "cb-autostart", &mut want) {
                     match set_autostart(want) {
                         Ok(()) => {
                             *on = want;
@@ -2299,87 +2840,101 @@ impl Profile {
                 ui.label(text(e, 13., false, MUTED));
             }
         }
-        ui.add_space(8.);
-        let r = ui.allocate_space(vec2(width, 75.)).1;
+
+        ui.add_space(6.);
+        let r = ui.allocate_space(vec2(width, 68.)).1;
         scroll_to(ui, &mut self.dialog.result_focus, "oneko", r);
-        outline(ui.painter(), r, 11., ROW, FIELD_EDGE);
+        fill_only(ui.painter(), r, 10., Color32::from_white_alpha(8), Color32::from_white_alpha(20));
         label(
             &ui.painter_at(r.shrink2(vec2(13., 0.))),
-            r.min + vec2(14., 15.),
+            r.min + vec2(14., 13.),
             Align2::LEFT_TOP,
-            "Oneko · Mascota de escritorio",
-            14.,
+            &t("Oneko · Mascota de escritorio"),
+            13.5,
             true,
             INK,
         );
         label(
             &ui.painter_at(r.shrink2(vec2(13., 0.))),
-            r.min + vec2(14., 40.),
+            r.min + vec2(14., 36.),
             Align2::LEFT_TOP,
-            "Gatito de kyrie25 que sigue el cursor. Clic derecho cambia color, doble clic duerme.",
-            12.,
+            &t("Gatito de kyrie25 que sigue el cursor. Clic derecho cambia color, doble clic duerme."),
+            11.5,
             false,
             MUTED,
         );
         let mut oneko_enabled = self.oneko.config.enabled;
-        if ui
-            .put(
-                rect(r.right_top(), -37., 24., 25., 25.),
-                egui::Checkbox::without_text(&mut oneko_enabled),
-            )
-            .changed()
-        {
+        let cb = Rect::from_center_size(pos2(r.right() - 24., r.center().y), Vec2::splat(20.));
+        if cyber_checkbox(ui, cb, "cb-oneko", &mut oneko_enabled) {
             self.oneko.config.enabled = oneko_enabled;
             self.oneko.save();
             self.dirty = true;
         }
         if self.oneko.config.enabled {
-            ui.add_space(8.);
-            let r_color = ui.allocate_space(vec2(width, 75.)).1;
-            outline(ui.painter(), r_color, 11., ROW, FIELD_EDGE);
-            label(
-                &ui.painter_at(r_color.shrink2(vec2(13., 0.))),
-                r_color.min + vec2(14., 15.),
-                Align2::LEFT_TOP,
-                "Oneko negro · Pelaje oscuro",
-                14.,
-                true,
-                INK,
-            );
-            label(
-                &ui.painter_at(r_color.shrink2(vec2(13., 0.))),
-                r_color.min + vec2(14., 40.),
-                Align2::LEFT_TOP,
-                if self.oneko.config.black {
+            ui.add_space(2.);
+            let sub_w = (width - 20.0).max(80.0);
+            ui.horizontal(|ui| {
+                ui.add_space(20.0);
+                let r_color = ui.allocate_space(vec2(sub_w, 66.)).1;
+                ui.painter().rect_filled(r_color, 10.0, Color32::from_rgba_unmultiplied(168, 85, 247, 13));
+                ui.painter().line_segment(
+                    [r_color.left_top() + vec2(0.0, 4.0), r_color.left_bottom() - vec2(0.0, 4.0)],
+                    Stroke::new(2.5, Color32::from_rgba_unmultiplied(168, 85, 247, 120)),
+                );
+                label(
+                    ui.painter(),
+                    r_color.min + vec2(14., 12.),
+                    Align2::LEFT_TOP,
+                    "↳",
+                    13.5,
+                    true,
+                    Color32::from_rgb(192, 132, 252),
+                );
+                label(
+                    &ui.painter_at(r_color.shrink2(vec2(13., 0.))),
+                    r_color.min + vec2(32., 12.),
+                    Align2::LEFT_TOP,
+                    &t("Oneko negro · Pelaje oscuro"),
+                    13.5,
+                    true,
+                    INK,
+                );
+                let desc = if self.oneko.config.black {
                     "Pelaje negro activo. Desmarca para volver al blanco clásico (o clic derecho)."
                 } else {
                     "Pelaje blanco clásico. Marca para usar la variante negra (o clic derecho)."
-                },
-                12.,
-                false,
-                MUTED,
-            );
-            let mut oneko_black = self.oneko.config.black;
-            if ui
-                .put(
-                    rect(r_color.right_top(), -37., 24., 25., 25.),
-                    egui::Checkbox::without_text(&mut oneko_black),
-                )
-                .changed()
-            {
-                self.oneko.config.black = oneko_black;
-                self.oneko.save();
-                self.dirty = true;
-            }
+                };
+                label(
+                    &ui.painter_at(r_color.shrink2(vec2(13., 0.))),
+                    r_color.min + vec2(32., 35.),
+                    Align2::LEFT_TOP,
+                    &t(desc),
+                    11.5,
+                    false,
+                    MUTED,
+                );
+                let mut oneko_black = self.oneko.config.black;
+                let cb_b = Rect::from_center_size(pos2(r_color.right() - 24., r_color.center().y), Vec2::splat(20.));
+                if cyber_checkbox(ui, cb_b, "cb-oneko-black", &mut oneko_black) {
+                    self.oneko.config.black = oneko_black;
+                    self.oneko.save();
+                    self.dirty = true;
+                }
+            });
         }
     }
 }
 
 pub fn game_window_mode() -> u8 {
-    u8::from(
-        std::fs::read_to_string(storage::native_dir().join("game-window.txt"))
-            .is_ok_and(|s| s.trim() == "hide"),
-    )
+    match std::fs::read_to_string(storage::native_dir().join("game-window.txt"))
+        .ok()
+        .as_deref()
+        .map(str::trim)
+    {
+        Some("hide") => 1,
+        Some("close") => 2,
+        _ => 0,
+    }
 }
 const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
 const RUN_NAME: &str = "IkaLauncherNative";
@@ -2390,29 +2945,13 @@ fn reg() -> std::process::Command {
     cmd
 }
 fn autostart_command() -> Result<String, String> {
-    let path = std::env::var_os("IKA_BRIDGE_SCRIPT")
+    // The Rust bridge (bridge-rs) passes its own path; it opens without a console.
+    let bridge = std::env::var_os("IKA_BRIDGE_EXE")
         .map(std::path::PathBuf::from)
         .filter(|p| p.is_file());
-    let python = std::env::var_os("IKA_BRIDGE_PYTHON")
-        .map(std::path::PathBuf::from)
-        .and_then(|p| {
-            if p.file_name().is_some_and(|n| n == "pythonw.exe") {
-                Some(p)
-            } else {
-                Some(p.with_file_name("pythonw.exe"))
-            }
-        })
-        .filter(|p| p.is_file());
-    match (python, path) {
-        (Some(python), Some(path)) => Ok(format!(
-            "\"{}\" -B \"{}\"",
-            python.display(),
-            path.display()
-        )),
-        _ => Err(
-            "Abre el launcher con bridge/run.py y una instalación de Python con pythonw.exe."
-                .into(),
-        ),
+    match bridge {
+        Some(bridge) => Ok(format!("\"{}\" --no-build", bridge.display())),
+        None => Err("Abre el launcher con ika-bridge.exe.".into()),
     }
 }
 fn autostart_state() -> Result<bool, String> {
@@ -2450,10 +2989,10 @@ fn setting_anchor(
     title: &str,
     size: f32,
 ) {
-    let label = ui.label(text(title, size, true, INK));
+    let label = ui.label(text(&t(title), size, true, INK));
     scroll_to(ui, focus, key, label.rect);
 }
-fn scroll_to(ui: &Ui, focus: &mut Option<&'static str>, key: &str, rect: Rect) {
+pub(super) fn scroll_to(ui: &Ui, focus: &mut Option<&'static str>, key: &str, rect: Rect) {
     if *focus == Some(key) {
         *focus = None;
         ui.scroll_to_rect(rect.expand(10.), Some(Align::Min));

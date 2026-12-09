@@ -1,10 +1,20 @@
 [package]
 name = "ika-wgpu-wallpaper-bridge"
-version = "1.6.0"
+version = "1.6.1"
 edition = "2024"
 exclude = ["/scratch", "/target", "/media"]
 
+# The executable is named after the app (Task Manager search matches the file name).
+[[bin]]
+name = "ika-launcher"
+path = "src/main.rs"
+
+[[bin]]
+name = "mp4_player"
+path = "src/bin/mp4_player.rs"
+
 [dependencies]
+ika-bridge = { path = "bridge-rs" }
 bytemuck = { version = "1.25", features = ["derive"] }
 base64 = "0.22"
 ed25519-dalek = "2"
@@ -17,7 +27,7 @@ pollster = "0.4"
 png = "0.18"
 serde_json = "1"
 serde = { version = "1", features = ["derive"] }
-image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "ico"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "ico", "gif"] }
 md-5 = "0.10"
 rayon = "1.10"
 regex = "1.11"
@@ -31,9 +41,11 @@ ureq = "2"
 zip = { version = "2.2", default-features = false, features = ["deflate"] }
 wgpu = { version = "29.0.1", default-features = false, features = ["std", "parking_lot", "dx12", "wgsl"] }
 winit = "0.30.13"
-windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_Graphics_Direct3D12", "Win32_Graphics_DirectComposition", "Win32_Graphics_Dwm", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Gdi", "Win32_Media_Audio", "Win32_Security", "Win32_Security_Cryptography", "Win32_Storage_Compression", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_Threading", "Win32_System_ProcessStatus", "Win32_System_StationsAndDesktops", "Win32_System_SystemInformation", "Win32_UI_Controls_Dialogs", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_WindowsAndMessaging"] }
+windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_Graphics_Direct3D12", "Win32_Graphics_DirectComposition", "Win32_Graphics_Dwm", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Gdi", "Win32_Graphics_Imaging", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_Media_Audio", "Win32_Media_MediaFoundation", "Win32_Security", "Win32_Security_Cryptography", "Win32_Storage_Compression", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_Threading", "Win32_System_ProcessStatus", "Win32_System_StationsAndDesktops", "Win32_System_SystemInformation", "Win32_UI_Controls_Dialogs", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_WindowsAndMessaging"] }
 windows-numerics = "0.3.1"
+mimalloc = { version = "0.1", default-features = false }
 
 [build-dependencies]
+embed-resource = "3"
 naga = { version = "=29.0.4", features = ["wgsl-in", "hlsl-out"] }
 windows = { version = "0.62.2", features = ["Win32_Graphics_Direct3D_Fxc"] }

@@ -164,9 +164,16 @@ impl Oneko {
         self.tick_delta = self.pos - self.target;
     }
 
-    #[allow(dead_code)]
     pub fn is_dragging(&self) -> bool {
         self.drag_offset.is_some()
+    }
+
+    pub fn is_moving(&self) -> bool {
+        self.config.enabled && self.drag_offset.is_none() && !self.perched && (!self.resting || self.anchor.is_some())
+    }
+
+    pub fn is_anchored(&self) -> bool {
+        self.perched || self.anchor.is_some()
     }
 
     pub fn covers(&self, p: Pos2) -> bool {
@@ -222,10 +229,17 @@ impl Oneko {
         }
     }
 
+    /// The grab area: the sprite, a little larger while Oneko runs after the pointer (it moves
+    /// between the press and the frame that shows it, so the exact sprite is easy to miss).
+    fn grab_covers(&self, p: Pos2) -> bool {
+        let pad = if self.is_moving() { 14.0 } else { 0.0 };
+        Rect::from_center_size(self.pos, vec2(SPRITE_SIZE + pad * 2.0, SPRITE_SIZE + pad * 2.0)).contains(p)
+    }
+
     pub fn on_mouse_input(&mut self, pressed: bool, button: MouseButton, p: Pos2) -> bool {
         if button == MouseButton::Left {
             if pressed {
-                if self.covers(p) {
+                if self.grab_covers(p) {
                     let now = Instant::now();
                     if let Some((prev_time, prev_pos)) = self.last_click {
                         if now.duration_since(prev_time) <= Duration::from_millis(350)
@@ -527,8 +541,8 @@ impl Oneko {
 
         let pet_rect = Rect::from_center_size(self.pos, vec2(SPRITE_SIZE, SPRITE_SIZE));
 
-        // Use top-level foreground layer so Oneko sits comfortably above the launcher UI
-        let layer_id = LayerId::new(Order::Foreground, Id::new("oneko-pet-layer"));
+        // Use Tooltip layer so Oneko sits comfortably above foreground popups and dialogs
+        let layer_id = LayerId::new(Order::Tooltip, Id::new("oneko-pet-layer"));
         let p = ui.painter().clone().with_layer_id(layer_id);
 
         let (col, row) = self.current_sprite();

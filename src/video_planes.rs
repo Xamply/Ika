@@ -22,6 +22,8 @@ pub struct VideoPlanes {
     profile_presented: Option<([u32; 4], u64)>,
     video_size: [u32; 2],
     view_size: [u32; 2],
+    crop: [f32; 4],
+    video_attached: bool,
 }
 
 impl VideoPlanes {
@@ -41,8 +43,9 @@ impl VideoPlanes {
             let ui = device.CreateVisual()?;
             let profile = device.CreateVisual()?;
             root.SetClip(&clip)?;
-            root.AddVisual(&video, false, None)?;
-            root.AddVisual(&ui, true, &video)?;
+            // Attach only the PreMultiplied UI visual by default; the optional
+            // video plane is attached lazily on show_video().
+            root.AddVisual(&ui, false, None)?;
             target.SetRoot(&root)?;
             video.SetBitmapInterpolationMode(DCOMPOSITION_BITMAP_INTERPOLATION_MODE_LINEAR)?;
             let surface = instance.create_surface_unsafe(
@@ -68,6 +71,8 @@ impl VideoPlanes {
                     profile_presented: None,
                     video_size: [0; 2],
                     view_size: [0; 2],
+                    crop: [0.0; 4],
+                    video_attached: false,
                 },
                 overlay,
             ))
@@ -99,6 +104,7 @@ impl VideoPlanes {
                     usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::RENDER_ATTACHMENT,
                     alpha_mode: wgpu::CompositeAlphaMode::Opaque,
                     view_formats: vec![],
+                    desired_maximum_frame_latency: 2,
                     ..config.clone()
                 },
             );
@@ -112,24 +118,118 @@ impl VideoPlanes {
         Ok(())
     }
 
-    pub fn commit(&self) -> crate::Result<()> {
+    /// DirectComposition video planes allocate a swapchain at `source_size`
+    /// and rely on DWM to scale and composite it beneath the transparent UI
+    /// layer. Avoid that path when:
+    /// - the source is meaningfully larger than the window (for example 4K or
+    ///   ultrawide video on a 1440p monitor, where a second oversized swapchain
+    ///   plus 120 Hz parallax DWM downscaling costs much more GPU than the
+    ///   single-swapchain shader pass), allowing a small taskbar margin so
+    ///   1440p video in a maximized 2560x1392 window keeps its native plane; or
+    /// - the transformed visual exceeds 4096 px (breaking DWM/MPO limits).
+    pub fn can_present(source_size: [u32; 2], view_size: [u32; 2], crop: [f32; 4]) -> bool {
+        const MAX_VISUAL_EXTENT: f32 = 4096.0;
+        const TASKBAR_MARGIN: u32 = 64;
+        if source_size[0] > view_size[0].saturating_add(TASKBAR_MARGIN)
+            || source_size[1] > view_size[1].saturating_add(TASKBAR_MARGIN)
+        {
+            return false;
+        }
+        let [vw, vh] = source_size.map(|n| n as f32);
+        let [w, h] = view_size.map(|n| n as f32);
+        if vw <= 0.0 || vh <= 0.0 || w <= 0.0 || h <= 0.0 {
+            return false;
+        }
+        let [sx, sy, _, _] = crop;
+        let (scaled_w, scaled_h) = if sx > 0.0 && sy > 0.0 {
+            (1.0 / sx, 1.0 / sy)
+        } else {
+            let s = (w / vw).max(h / vh);
+            (vw * s, vh * s)
+        };
+        scaled_w <= MAX_VISUAL_EXTENT && scaled_h <= MAX_VISUAL_EXTENT
+    }
+
+    pub fn is_video_attached(&self) -> bool {
+        self.video_attached
+    }
+
+    pub fn show_video(&mut self) -> crate::Result<bool> {
+        if self.video_attached {
+            return Ok(false);
+        }
+        unsafe {
+            self.root.AddVisual(&self.video, false, &self.ui)?;
+        }
+        self.video_attached = true;
+        Ok(true)
+    }
+
+    pub fn hide_video(&mut self) -> crate::Result<()> {
+        if !self.video_attached {
+            return Ok(());
+        }
+        unsafe {
+            self.root.RemoveVisual(&self.video)?;
+            self.device.Commit()?;
+        }
+        self.video_attached = false;
+        Ok(())
+    }
+
+    /// Updates the DirectComposition video transform without committing yet so
+    /// the caller can batch the Commit right after swapchain presents.
+    pub fn set_crop(&mut self, crop: [f32; 4]) -> crate::Result<bool> {
+        if self.crop == crop {
+            return Ok(false);
+        }
+        self.crop = crop;
+        self.apply_transform()?;
+        Ok(true)
+    }
+
+    pub fn flush_commit(&self) -> crate::Result<()> {
+        unsafe {
+            self.device.Commit()?;
+        }
+        Ok(())
+    }
+
+    fn apply_transform(&self) -> crate::Result<()> {
         let [w, h] = self.view_size.map(|n| n as f32);
         let [vw, vh] = self.video_size.map(|n| n as f32);
         unsafe {
             if vw > 0.0 && vh > 0.0 {
-                let s = (w / vw).max(h / vh);
-                self.video.SetTransform2(&Matrix3x2 {
-                    M11: s,
-                    M12: 0.0,
-                    M21: 0.0,
-                    M22: s,
-                    M31: (w - vw * s) * 0.5,
-                    M32: (h - vh * s) * 0.5,
-                })?;
+                let [sx, sy, ox, oy] = self.crop;
+                let matrix = if sx > 0.0 && sy > 0.0 {
+                    Matrix3x2 {
+                        M11: 1.0 / (vw * sx),
+                        M12: 0.0,
+                        M21: 0.0,
+                        M22: 1.0 / (vh * sy),
+                        M31: -ox / sx,
+                        M32: -oy / sy,
+                    }
+                } else {
+                    let s = (w / vw).max(h / vh);
+                    Matrix3x2 {
+                        M11: s,
+                        M12: 0.0,
+                        M21: 0.0,
+                        M22: s,
+                        M31: (w - vw * s) * 0.5,
+                        M32: (h - vh * s) * 0.5,
+                    }
+                };
+                self.video.SetTransform2(&matrix)?;
             }
-            self.device.Commit()?;
         }
         Ok(())
+    }
+
+    pub fn commit(&self) -> crate::Result<()> {
+        self.apply_transform()?;
+        self.flush_commit()
     }
 
     pub fn acquire_profile(
@@ -201,5 +301,31 @@ impl VideoPlanes {
             self.profile_presented = None;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::VideoPlanes;
+
+    #[test]
+    fn rejects_superultrawide_and_oversized_directcomposition_visuals() {
+        let crop_1440p = [1.0 / (2560.0 * 1.1), 1.0 / (1440.0 * 1.1), 0.0, 0.0];
+        // Native 1080p and 1440p on a 1440p screen (including maximized 2560x1392) fit cleanly.
+        assert!(VideoPlanes::can_present([1920, 1080], [2560, 1440], crop_1440p));
+        assert!(VideoPlanes::can_present([2560, 1440], [2560, 1392], crop_1440p));
+
+        // 4K video on a 4K screen at 1.0x fits cleanly.
+        assert!(VideoPlanes::can_present([3840, 2160], [3840, 2160], [0.0; 4]));
+
+        // 4K, 21:9, and 32:9 sources exceed a 1440p window and use the single-swapchain shader path.
+        assert!(!VideoPlanes::can_present([3840, 2160], [2560, 1440], crop_1440p));
+        let crop_21_9 = [1.0 / (3440.0 * 1.1), 1.0 / (1440.0 * 1.1), 0.0, 0.0];
+        assert!(!VideoPlanes::can_present([3440, 1440], [2560, 1440], crop_21_9));
+        assert!(!VideoPlanes::can_present([3840, 1080], [2560, 1440], [0.0; 4]));
+
+        // Deep 2x zoom on 16:9 2560x1440 -> 5120x2880 (too wide for MPO/DComp).
+        let crop_zoom = [1.0 / 5120.0, 1.0 / 2880.0, 0.0, 0.0];
+        assert!(!VideoPlanes::can_present([2560, 1440], [2560, 1440], crop_zoom));
     }
 }
